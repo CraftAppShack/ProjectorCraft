@@ -25,7 +25,7 @@ use lyrics_core::library::{
     LibraryCreateError, SongSummary, available_library_languages, create_library,
     library_display_name, load_library, summary_from_song,
 };
-use lyrics_core::live::{AudiencePayload, LiveState, StageOverlay};
+use lyrics_core::live::{AudiencePayload, LiveState, ProjectorStylePayload, StageOverlay};
 use lyrics_core::model::{
     CURRENT_SCHEMA_VERSION, LanguageLayer, Section, Song, deduplicate_categories, sanitize_slug,
 };
@@ -46,6 +46,7 @@ use lyrics_server::{LibrarySongSnapshot, LiveServerHandle, LocalNetworkInfo, Ser
 use uuid::Uuid;
 
 use crate::arrangement::{ArrangementComponent, ArrangementSection};
+use crate::beamer_process::BeamerProcessController;
 use crate::fonts::{FontApplyOutcome, SystemFontCatalog, apply_ui_font_size, apply_ui_typography};
 use crate::i18n::{AppLocale, I18n};
 use crate::native_dialog::{NativeDialogController, NativeDialogOutcome, NativeDialogRequest};
@@ -55,6 +56,7 @@ use crate::settings::{
 };
 use crate::theme::{RibbonMode, ThemeConfig};
 use crate::time_format::{utc_now_rfc3339_secs, utc_rfc3339_secs};
+use crate::ui::sidebar::SidebarLibraryCache;
 
 pub(crate) const APP_NAME: &str = "ProjectorCraft";
 
@@ -259,6 +261,8 @@ pub(crate) struct ProjectorCraftApp {
     pub(crate) search_text: String,
     pub(crate) selected_song: Option<PathBuf>,
     pub(crate) library_summaries: Vec<SongSummary>,
+    pub(crate) library_revision: u64,
+    pub(crate) sidebar_cache: SidebarLibraryCache,
     pub(crate) category_catalog: CategoryCatalog,
     pub(crate) genre_catalog: GenreCatalog,
     pub(crate) category_input: String,
@@ -312,6 +316,7 @@ pub(crate) struct ProjectorCraftApp {
     pub(crate) editing_pin_input: String,
     pub(crate) beamer_window_open: bool,
     pub(crate) beamer_state: Arc<Mutex<BeamerViewportState>>,
+    pub(crate) beamer_process: BeamerProcessController,
     pub(crate) modules: Vec<LoadedModule>,
     pub(crate) selected_module_id: Option<String>,
     pub(crate) module_editor_dirty: bool,
@@ -518,6 +523,8 @@ impl ProjectorCraftApp {
             search_text: String::new(),
             selected_song: None,
             library_summaries,
+            library_revision: 1,
+            sidebar_cache: SidebarLibraryCache::default(),
             category_catalog,
             genre_catalog,
             category_input: String::new(),
@@ -571,6 +578,7 @@ impl ProjectorCraftApp {
             editing_pin_input: String::new(),
             beamer_window_open: false,
             beamer_state: Arc::new(Mutex::new(BeamerViewportState::default())),
+            beamer_process: BeamerProcessController::default(),
             modules,
             selected_module_id,
             module_editor_dirty: false,
@@ -735,6 +743,7 @@ impl ProjectorCraftApp {
                 self.i18n
                     .t_one("status-settings-save-error", "error", error.to_string());
         }
+        self.sync_live_state_to_server();
     }
 
     pub(crate) fn ensure_active_song_language(&mut self) -> String {
@@ -1654,6 +1663,10 @@ impl ProjectorCraftApp {
         }
     }
 
+    pub(crate) fn mark_library_changed(&mut self) {
+        self.library_revision = self.library_revision.wrapping_add(1).max(1);
+    }
+
     pub(crate) fn refresh_library(&mut self) {
         self.library_summaries = self
             .settings
@@ -1661,6 +1674,7 @@ impl ProjectorCraftApp {
             .as_deref()
             .map(load_library)
             .unwrap_or_default();
+        self.mark_library_changed();
         let mut category_catalog = self
             .settings
             .last_library_path
@@ -2043,11 +2057,14 @@ impl ProjectorCraftApp {
     /// Drives background live-mode duties (live server polling, Beamer clock/countdown ticks)
     /// independently of Backstage or open modal dialogs in the Regie window.
     pub(crate) fn tick_background_services(&self, ctx: &egui::Context) {
-        if self.live_server.is_some() {
-            // Keep chat messages, presence, and queue proposals fresh even behind modal dialogs.
+        if self.live_server.is_some() || self.beamer_process.is_running() {
+            // Keep chat messages, presence, queue proposals, and detached Beamer exit status fresh.
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        if self.beamer_window_open && self.has_time_based_live_overlay() {
+        if self.beamer_window_open
+            && !self.beamer_process.is_running()
+            && self.has_time_based_live_overlay()
+        {
             ctx.request_repaint_after_for(
                 std::time::Duration::from_millis(500),
                 beamer_viewport_id(),
@@ -2207,6 +2224,7 @@ impl ProjectorCraftApp {
         if let Some(server) = &self.live_server {
             server.update_auth_policy(
                 self.settings.server_config.require_audience_pin,
+                self.settings.server_config.require_projector_pin,
                 self.settings.server_config.audience_max_slots,
                 self.settings.server_config.show_cookie_notice,
                 effective_notice,
@@ -2318,7 +2336,7 @@ impl ProjectorCraftApp {
         let signing_key = self.signing_key.clone();
         match LiveServerHandle::start(
             config,
-            self.live_state.clone(),
+            self.live_state_for_server(),
             snapshots,
             initial_chat,
             initial_users,
@@ -2352,9 +2370,21 @@ impl ProjectorCraftApp {
         self.start_live_server();
     }
 
+    fn live_state_for_server(&self) -> LiveState {
+        let mut state = self.live_state.clone();
+        let style = self.audience_presentation_style();
+        state.beamer_style = Some(ProjectorStylePayload {
+            background: style.background,
+            lyrics_color: style.lyrics_color,
+            highlight_color: style.highlight_color,
+            lyrics_font_size: style.lyrics_font_size,
+        });
+        state
+    }
+
     pub(crate) fn sync_live_state_to_server(&self) {
         if let Some(server) = &self.live_server {
-            server.update_live_state(self.live_state.clone());
+            server.update_live_state(self.live_state_for_server());
         }
     }
 
@@ -2738,6 +2768,7 @@ impl ProjectorCraftApp {
         for summary in &mut self.library_summaries {
             rename_category_in_list(&mut summary.categories, old_name, new_name);
         }
+        self.mark_library_changed();
         self.sync_category_edit_drafts();
         if let Err(error) = self.save_category_catalog() {
             self.status_message = self.i18n.t_one(
@@ -2793,6 +2824,7 @@ impl ProjectorCraftApp {
         for summary in &mut self.library_summaries {
             remove_category_from_list(&mut summary.categories, name);
         }
+        self.mark_library_changed();
         self.sync_category_edit_drafts();
         if let Err(error) = self.save_category_catalog() {
             self.status_message = self.i18n.t_one(
@@ -2885,6 +2917,7 @@ impl ProjectorCraftApp {
             Ok(()) => {
                 self.library_summaries
                     .retain(|summary| summary.file_path != path);
+                self.mark_library_changed();
                 self.new_song();
                 self.selected_song = None;
                 self.settings.last_song_path = None;
@@ -3324,6 +3357,7 @@ impl ProjectorCraftApp {
         } else {
             self.library_summaries.push(updated);
         }
+        self.mark_library_changed();
     }
 
     pub(crate) fn sync_editor_to_song(&mut self) {

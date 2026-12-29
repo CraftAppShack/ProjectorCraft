@@ -57,6 +57,7 @@ impl LiveServerHandle {
         let user_store = Arc::new(Mutex::new(initial_users));
         let auth_policy = Arc::new(Mutex::new(ServerAuthPolicy {
             require_audience_pin: config.require_audience_pin,
+            require_projector_pin: config.require_projector_pin,
             audience_max_slots: config.audience_max_slots,
             show_cookie_notice: config.show_cookie_notice,
             cookie_notice_text: config.cookie_notice_text.clone(),
@@ -184,12 +185,14 @@ impl LiveServerHandle {
     pub fn update_auth_policy(
         &self,
         require_audience_pin: bool,
+        require_projector_pin: bool,
         audience_max_slots: Option<usize>,
         show_cookie_notice: bool,
         cookie_notice_text: Option<String>,
     ) {
         if let Ok(mut policy) = self.auth_policy.lock() {
             policy.require_audience_pin = require_audience_pin;
+            policy.require_projector_pin = require_projector_pin;
             policy.audience_max_slots = audience_max_slots;
             policy.show_cookie_notice = show_cookie_notice;
             policy.cookie_notice_text = cookie_notice_text;
@@ -355,6 +358,11 @@ mod tests {
         assert!(!audience.contains("Private cue"));
         assert!(!audience.contains("[C]Line A"));
 
+        let projector = routes::serialize_for_role(&state, DisplayRole::Projector)
+            .expect("projector serialization should succeed");
+        assert!(!projector.contains("Private cue"));
+        assert!(!projector.contains("[C]Line A"));
+
         let musician = routes::serialize_for_role(&state, DisplayRole::Musician)
             .expect("musician serialization should succeed");
         assert!(!musician.contains("Private cue"));
@@ -393,13 +401,38 @@ mod tests {
         assert!(musician_session.is_some());
         assert_eq!(musician_session.unwrap().display_name, "Max Gitarre");
 
-        // Musician session must NOT grant access to /prompter or /audience.
+        // Musician session must NOT grant access to /prompter, /audience, or /projector.
         assert!(
             auth::verify_session_for_display(&headers, &key, &store, DisplayRole::Prompter)
                 .is_none()
         );
         assert!(
             auth::verify_session_for_display(&headers, &key, &store, DisplayRole::Audience)
+                .is_none()
+        );
+        assert!(
+            auth::verify_session_for_display(&headers, &key, &store, DisplayRole::Projector)
+                .is_none()
+        );
+
+        // Projector session grants access ONLY to /projector.
+        let beamer_id = store
+            .add_user("beamer1", "Saal Beamer", "9876", UserRole::Projector, None)
+            .unwrap()
+            .id
+            .clone();
+        let beamer_token = key.sign_session_token("sess-2", &beamer_id, UserRole::Projector);
+        let mut beamer_headers = axum::http::HeaderMap::new();
+        beamer_headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(&format!("pc_session={beamer_token}")).unwrap(),
+        );
+        assert!(
+            auth::verify_session_for_display(&beamer_headers, &key, &store, DisplayRole::Projector)
+                .is_some()
+        );
+        assert!(
+            auth::verify_session_for_display(&beamer_headers, &key, &store, DisplayRole::Musician)
                 .is_none()
         );
     }

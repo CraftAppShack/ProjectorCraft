@@ -1048,6 +1048,7 @@ impl ProjectorCraftApp {
 
         // Keep displayed QR code URL synced if bind_host / port / public_host changed
         let url_rows: Vec<(String, String)> = vec![
+            (i18n.t("settings-display-role-beamer"), urls.projector.clone()),
             (i18n.t("settings-display-role-audience"), urls.audience.clone()),
             (i18n.t("settings-display-role-musician"), urls.musician.clone()),
             (i18n.t("settings-display-role-teleprompter"), urls.prompter.clone()),
@@ -1219,6 +1220,16 @@ impl ProjectorCraftApp {
                 );
                 ui.add_space(6.0);
 
+                if ui
+                    .checkbox(
+                        &mut self.settings.server_config.require_projector_pin,
+                        i18n.t("settings-users-require-projector-pin"),
+                    )
+                    .changed()
+                {
+                    policy_changed = true;
+                }
+                ui.add_space(4.0);
                 if ui
                     .checkbox(
                         &mut self.settings.server_config.require_audience_pin,

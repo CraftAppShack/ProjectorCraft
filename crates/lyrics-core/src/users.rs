@@ -38,14 +38,16 @@ fn default_enabled() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum UserRole {
     Regie,
+    Projector,
     Musician,
     Teleprompter,
     Audience,
 }
 
 impl UserRole {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Regie,
+        Self::Projector,
         Self::Musician,
         Self::Teleprompter,
         Self::Audience,
@@ -54,6 +56,7 @@ impl UserRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Regie => "regie",
+            Self::Projector => "projector",
             Self::Musician => "musician",
             Self::Teleprompter => "teleprompter",
             Self::Audience => "audience",
@@ -63,6 +66,7 @@ impl UserRole {
     pub fn from_str_code(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "regie" => Some(Self::Regie),
+            "projector" | "beamer" => Some(Self::Projector),
             "musician" => Some(Self::Musician),
             "teleprompter" => Some(Self::Teleprompter),
             "audience" => Some(Self::Audience),
@@ -73,6 +77,7 @@ impl UserRole {
     pub fn label_key(self) -> &'static str {
         match self {
             Self::Regie => "settings-users-role-regie",
+            Self::Projector => "settings-users-role-projector",
             Self::Musician => "settings-users-role-musician",
             Self::Teleprompter => "settings-users-role-teleprompter",
             Self::Audience => "settings-users-role-audience",
@@ -82,6 +87,7 @@ impl UserRole {
     /// Checks whether this role is authorized to access the given browser display surface.
     pub fn can_access_display(self, display: DisplayRole) -> bool {
         match display {
+            DisplayRole::Projector => matches!(self, Self::Projector | Self::Regie),
             DisplayRole::Musician => matches!(self, Self::Musician | Self::Regie),
             DisplayRole::Prompter => matches!(self, Self::Teleprompter | Self::Regie),
             DisplayRole::Audience => matches!(self, Self::Audience | Self::Regie),
@@ -89,10 +95,11 @@ impl UserRole {
         }
     }
 
-    /// Maps an authenticated user role to its Team-Chat role (`Audience` never joins Team-Chat).
+    /// Maps an authenticated user role to its Team-Chat role (`Audience` and `Projector` never join Team-Chat).
     pub fn to_chat_role(self) -> Option<ChatRole> {
         match self {
             Self::Regie => Some(ChatRole::Regie),
+            Self::Projector => None,
             Self::Musician => Some(ChatRole::Musician),
             Self::Teleprompter => Some(ChatRole::Teleprompter),
             Self::Audience => None,
@@ -677,5 +684,21 @@ mod tests {
         let tampered = token.replace("musician", "regie");
         assert!(key.verify_session_token(&tampered).is_none());
         assert!(key.verify_session_token("invalid.token").is_none());
+    }
+
+    #[test]
+    fn projector_role_is_isolated_to_projector_display() {
+        assert!(UserRole::Projector.can_access_display(DisplayRole::Projector));
+        assert!(UserRole::Regie.can_access_display(DisplayRole::Projector));
+        assert!(!UserRole::Musician.can_access_display(DisplayRole::Projector));
+        assert!(!UserRole::Teleprompter.can_access_display(DisplayRole::Projector));
+        assert!(!UserRole::Audience.can_access_display(DisplayRole::Projector));
+
+        assert!(!UserRole::Projector.can_access_display(DisplayRole::Musician));
+        assert!(!UserRole::Projector.can_access_display(DisplayRole::Prompter));
+        assert!(!UserRole::Projector.can_access_display(DisplayRole::Audience));
+        assert_eq!(UserRole::Projector.to_chat_role(), None);
+        assert_eq!(UserRole::from_str_code("projector"), Some(UserRole::Projector));
+        assert_eq!(UserRole::from_str_code("beamer"), Some(UserRole::Projector));
     }
 }

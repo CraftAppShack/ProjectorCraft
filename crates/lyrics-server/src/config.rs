@@ -14,6 +14,8 @@ pub struct ServerConfig {
     pub public_host: Option<String>,
     /// When enabled, `/audience` and `/ws/audience` require login with an `Audience` or `Regie` account.
     pub require_audience_pin: bool,
+    /// When enabled, `/projector` and `/ws/projector` require login with a `Projector` or `Regie` account.
+    pub require_projector_pin: bool,
     /// Optional global maximum number of concurrent `/audience` WebSocket connections.
     pub audience_max_slots: Option<usize>,
     /// Optional informational notice about the strictly necessary technical session cookie on login pages.
@@ -29,6 +31,7 @@ impl Default for ServerConfig {
             port: DEFAULT_SERVER_PORT,
             public_host: None,
             require_audience_pin: false,
+            require_projector_pin: false,
             audience_max_slots: None,
             show_cookie_notice: false,
             cookie_notice_text: None,
@@ -39,6 +42,7 @@ impl Default for ServerConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientUrls {
     pub base: String,
+    pub projector: String,
     pub audience: String,
     pub musician: String,
     pub prompter: String,
@@ -111,6 +115,7 @@ impl ServerConfig {
         let host = self.display_host_with_network(net);
         let base = format_base_url(&host, self.port);
         ClientUrls {
+            projector: format!("{base}/projector"),
             audience: format!("{base}/audience"),
             musician: format!("{base}/musician"),
             prompter: format!("{base}/prompter"),
@@ -164,6 +169,10 @@ mod tests {
             port: 8080,
             ..ServerConfig::default()
         };
+        assert_eq!(
+            ipv4.client_urls().projector,
+            "http://127.0.0.1:8080/projector"
+        );
         assert_eq!(ipv4.client_urls().audience, "http://127.0.0.1:8080/audience");
 
         let ipv6 = ServerConfig {
@@ -171,6 +180,10 @@ mod tests {
             port: 8080,
             ..ServerConfig::default()
         };
+        assert_eq!(
+            ipv6.client_urls().projector,
+            "http://[::1]:8080/projector"
+        );
         assert_eq!(ipv6.client_urls().audience, "http://[::1]:8080/audience");
         assert_eq!(
             ipv6.client_urls().stream_transparent,
@@ -193,15 +206,21 @@ mod tests {
             port: 8443,
             public_host: Some("regie.local".to_owned()),
             require_audience_pin: true,
+            require_projector_pin: true,
             audience_max_slots: Some(50),
             show_cookie_notice: true,
             cookie_notice_text: Some("Custom notice".to_owned()),
         };
         assert_eq!(
+            hostname.client_urls().projector,
+            "http://regie.local:8443/projector"
+        );
+        assert_eq!(
             hostname.client_urls().prompter,
             "http://regie.local:8443/prompter"
         );
         assert!(hostname.require_audience_pin);
+        assert!(hostname.require_projector_pin);
         assert_eq!(hostname.audience_max_slots, Some(50));
         assert!(hostname.show_cookie_notice);
     }

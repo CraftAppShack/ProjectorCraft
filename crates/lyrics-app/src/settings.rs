@@ -386,6 +386,7 @@ mod tests {
                 port: 9090,
                 public_host: Some("regie.local".to_owned()),
                 require_audience_pin: true,
+                require_projector_pin: true,
                 audience_max_slots: Some(80),
                 show_cookie_notice: true,
                 cookie_notice_text: Some("Custom cookie notice".to_owned()),

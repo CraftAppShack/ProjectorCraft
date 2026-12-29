@@ -14,6 +14,7 @@ fn default_live_schema_version() -> u32 {
 #[serde(rename_all = "snake_case")]
 pub enum DisplayRole {
     Audience,
+    Projector,
     Musician,
     Prompter,
     Stream,
@@ -23,12 +24,22 @@ impl DisplayRole {
     pub fn from_query(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "audience" => Some(Self::Audience),
+            "projector" | "beamer" => Some(Self::Projector),
             "musician" => Some(Self::Musician),
             "prompter" => Some(Self::Prompter),
             "stream" => Some(Self::Stream),
             _ => None,
         }
     }
+}
+
+/// Optional visual styling transmitted to the local/network Beamer (`/projector`) surface.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProjectorStylePayload {
+    pub background: [u8; 3],
+    pub lyrics_color: [u8; 3],
+    pub highlight_color: [u8; 3],
+    pub lyrics_font_size: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,6 +99,9 @@ pub struct LiveState {
     /// Optional declarative transition specification shared by native and web displays.
     #[serde(default)]
     pub active_transition: Option<TransitionSpec>,
+    /// Optional visual style configured for the Beamer / `/projector` output.
+    #[serde(default)]
+    pub beamer_style: Option<ProjectorStylePayload>,
 }
 
 impl Default for LiveState {
@@ -110,11 +124,12 @@ impl Default for LiveState {
             active_addons: Vec::new(),
             active_content: None,
             active_transition: None,
+            beamer_style: None,
         }
     }
 }
 
-/// Filtered payload for `/audience` and the native Beamer display.
+/// Filtered payload for `/audience`, `/projector`, and the native Beamer display.
 /// Intentionally omits `prompter_message` and `full_chordpro`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AudiencePayload {
@@ -132,6 +147,8 @@ pub struct AudiencePayload {
     pub active_content: Option<ContentDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_transition: Option<TransitionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_style: Option<ProjectorStylePayload>,
 }
 
 /// Filtered payload for `/musician`.
@@ -265,6 +282,11 @@ impl LiveState {
                 self.content_for(target)
             },
             active_transition: self.active_transition.clone(),
+            presentation_style: if target == DisplayTarget::Beamer {
+                self.beamer_style.clone()
+            } else {
+                None
+            },
         }
     }
 
@@ -801,6 +823,7 @@ mod tests {
             active_addons: Vec::new(),
             active_content: None,
             active_transition: None,
+            beamer_style: None,
         }
     }
 
@@ -1064,5 +1087,34 @@ mod tests {
         let slides_6 = paginate_song_slides(&song, "de", &langs, 6);
         assert_eq!(slides_6.len(), 1);
         assert_eq!(slides_6[0].lines.len(), 6);
+    }
+
+    #[test]
+    fn projector_payload_includes_beamer_style_and_omits_prompter_message() {
+        let state = LiveState {
+            title: "Projection Hymn".to_owned(),
+            lines: vec!["Line one".to_owned()],
+            full_chordpro: Some("[C]Line one".to_owned()),
+            prompter_message: Some("Secret stage cue".to_owned()),
+            beamer_style: Some(ProjectorStylePayload {
+                background: [12, 16, 24],
+                lyrics_color: [250, 250, 250],
+                highlight_color: [100, 180, 255],
+                lyrics_font_size: 42.0,
+            }),
+            ..LiveState::default()
+        };
+
+        let beamer = state.to_beamer_payload();
+        assert_eq!(beamer.presentation_style, state.beamer_style);
+        let json = serde_json::to_string(&beamer).expect("beamer payload should serialize");
+        assert!(!json.contains("Secret stage cue"));
+        assert!(!json.contains("[C]Line one"));
+
+        // Audience smartphone payload keeps presentation_style omitted so phones use their own theme.
+        let audience = state.to_audience_payload();
+        assert!(audience.presentation_style.is_none());
+        assert_eq!(DisplayRole::from_query("projector"), Some(DisplayRole::Projector));
+        assert_eq!(DisplayRole::from_query("beamer"), Some(DisplayRole::Projector));
     }
 }

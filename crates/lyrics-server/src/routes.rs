@@ -21,7 +21,8 @@ use uuid::Uuid;
 
 use crate::auth::{
     post_login, post_logout, require_audience_page_if_enabled, require_audience_ws_if_enabled,
-    require_musician_api, require_musician_page, require_prompter_api, require_prompter_page,
+    require_musician_api, require_musician_page, require_projector_page_if_enabled,
+    require_projector_ws_if_enabled, require_prompter_api, require_prompter_page,
     verify_session_for_display,
 };
 use crate::state::{
@@ -30,6 +31,7 @@ use crate::state::{
 };
 
 const AUDIENCE_HTML: &str = include_str!("../assets/audience.html");
+const PROJECTOR_HTML: &str = include_str!("../assets/projector.html");
 const MUSICIAN_HTML: &str = include_str!("../assets/musician.html");
 const PROMPTER_HTML: &str = include_str!("../assets/prompter.html");
 const STREAM_HTML: &str = include_str!("../assets/stream.html");
@@ -123,6 +125,20 @@ pub(crate) fn build_router(state: ServerSharedState) -> Router {
             require_audience_ws_if_enabled,
         ));
 
+    let projector_page_router = Router::new()
+        .route("/projector", get(serve_projector))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_projector_page_if_enabled,
+        ));
+
+    let projector_ws_router = Router::new()
+        .route("/ws/projector", get(ws_projector))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_projector_ws_if_enabled,
+        ));
+
     Router::new()
         .route("/", get(|| async { Redirect::temporary("/audience") }))
         .route("/stream", get(serve_stream))
@@ -132,6 +148,8 @@ pub(crate) fn build_router(state: ServerSharedState) -> Router {
         .route("/ws/stream", get(ws_stream))
         .merge(audience_page_router)
         .merge(audience_ws_router)
+        .merge(projector_page_router)
+        .merge(projector_ws_router)
         .merge(musician_page_router)
         .merge(musician_ws_router)
         .merge(prompter_page_router)
@@ -142,6 +160,14 @@ pub(crate) fn build_router(state: ServerSharedState) -> Router {
 
 async fn serve_audience() -> Response {
     let mut response = Html(AUDIENCE_HTML).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn serve_projector() -> Response {
+    let mut response = Html(PROJECTOR_HTML).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -309,6 +335,10 @@ async fn ws_dynamic(
             .auth_policy
             .lock()
             .is_ok_and(|policy| policy.require_audience_pin),
+        DisplayRole::Projector => state
+            .auth_policy
+            .lock()
+            .is_ok_and(|policy| policy.require_projector_pin),
         DisplayRole::Stream => false,
     };
 
@@ -345,6 +375,18 @@ async fn ws_audience(
         return resp;
     }
     ws.on_upgrade(move |socket| handle_ws_connection(socket, state, DisplayRole::Audience, auth))
+}
+
+async fn ws_projector(
+    ws: WebSocketUpgrade,
+    State(state): State<ServerSharedState>,
+    session: Option<Extension<AuthenticatedSession>>,
+) -> Response {
+    let auth = session.map(|ext| ext.0);
+    if let Err(resp) = check_ws_slot_limits(&state, DisplayRole::Projector, auth.as_ref()) {
+        return resp;
+    }
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state, DisplayRole::Projector, auth))
 }
 
 async fn ws_musician(
@@ -668,6 +710,7 @@ pub(crate) fn serialize_for_role(
 ) -> Result<String, serde_json::Error> {
     match role {
         DisplayRole::Audience => serde_json::to_string(&live_state.to_audience_payload()),
+        DisplayRole::Projector => serde_json::to_string(&live_state.to_beamer_payload()),
         DisplayRole::Musician => serde_json::to_string(&live_state.to_musician_payload()),
         DisplayRole::Prompter => serde_json::to_string(&live_state.to_prompter_payload()),
         DisplayRole::Stream => serde_json::to_string(&live_state.to_stream_payload()),

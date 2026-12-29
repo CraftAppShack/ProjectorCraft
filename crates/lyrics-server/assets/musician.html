@@ -43,17 +43,49 @@
   .unread-badge[hidden] { display:none; }
   .layout { flex:1; display:flex; min-height:0; }
   aside {
-    width:290px; max-width:85vw; background:var(--panel); border-right:1px solid var(--border);
-    padding:.75rem; display:flex; flex-direction:column; gap:.5rem; overflow:auto;
+    width:300px; max-width:90vw; background:var(--panel); border-right:1px solid var(--border);
+    padding:.75rem; display:flex; flex-direction:column; gap:.5rem;
+    position:sticky; top:var(--header-h, 56px);
+    height:calc(100vh - var(--header-h, 56px));
+    height:calc(100dvh - var(--header-h, 56px));
+    align-self:flex-start; overflow:hidden; flex-shrink:0;
   }
   aside.hidden { display:none; }
-  .song-list { display:flex; flex-direction:column; gap:.3rem; overflow:auto; }
+  .library-head {
+    display:flex; align-items:center; justify-content:space-between; gap:.5rem;
+    font-weight:700; font-size:.92rem; flex-shrink:0;
+  }
+  .library-count { font-size:.78rem; color:var(--muted); font-weight:500; }
+  .library-close { padding:.15rem .5rem; line-height:1.2; }
+  aside input[type="search"] { width:100%; cursor:text; flex-shrink:0; }
+  .song-list {
+    flex:1; min-height:0; display:flex; flex-direction:column; gap:.28rem;
+    overflow-y:scroll; overflow-x:hidden; overscroll-behavior:contain;
+    -webkit-overflow-scrolling:touch; padding-right:.25rem;
+    scrollbar-gutter:stable; scrollbar-width:thin;
+    scrollbar-color:var(--border) transparent;
+  }
+  .song-list::-webkit-scrollbar { width:8px; }
+  .song-list::-webkit-scrollbar-track { background:transparent; }
+  .song-list::-webkit-scrollbar-thumb {
+    background:var(--border); border-radius:999px; border:2px solid transparent; background-clip:content-box;
+  }
+  .song-list::-webkit-scrollbar-thumb:hover { background:var(--muted); background-clip:content-box; }
   .song-item {
     display:flex; flex-direction:column; text-align:left; padding:.5rem .65rem;
-    border-radius:6px; border:1px solid transparent; background:transparent;
+    border-radius:6px; border:1px solid transparent; background:transparent; flex-shrink:0;
   }
   .song-item:hover { background:var(--highlight); border-color:var(--border); }
   .song-item small { color:var(--muted); font-size:.76rem; }
+  .song-list-more {
+    margin-top:.25rem; padding:.45rem .6rem; font-size:.82rem; color:var(--accent);
+    background:var(--bg); border:1px dashed var(--border); text-align:center; flex-shrink:0;
+  }
+  .library-backdrop {
+    display:none; position:fixed; inset:0; top:var(--header-h, 56px);
+    background:rgba(0,0,0,.35); z-index:25;
+  }
+  .library-backdrop.open { display:block; }
   main { flex:1; padding:1.25rem 1.5rem 3rem; max-width:960px; margin:0 auto; width:100%; }
   .meta { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.75rem; border-bottom:1px solid var(--border); padding-bottom:.75rem; margin-bottom:1rem; }
   .meta h1 { margin:0; font-size:1.65rem; }
@@ -86,7 +118,7 @@
 
   /* Collapsible right-side Team Chat drawer */
   .chat-drawer {
-    position:fixed; top:56px; right:0; bottom:0; width:340px; max-width:94vw; z-index:40;
+    position:fixed; top:var(--header-h, 56px); right:0; bottom:0; width:340px; max-width:94vw; z-index:40;
     background:var(--panel); border-left:1px solid var(--border);
     box-shadow:-6px 0 24px rgba(0,0,0,.18); display:flex; flex-direction:column;
   }
@@ -121,7 +153,13 @@
   .chat-error { font-size:.78rem; color:var(--danger); min-height:1em; }
 
   @media (max-width: 760px) {
-    aside { position:fixed; top:56px; bottom:0; left:0; z-index:30; box-shadow:0 8px 30px rgba(0,0,0,.25); }
+    aside {
+      position:fixed; top:var(--header-h, 56px); bottom:0; left:0;
+      width:min(340px, 92vw); max-width:92vw;
+      height:calc(100vh - var(--header-h, 56px));
+      height:calc(100dvh - var(--header-h, 56px));
+      z-index:30; box-shadow:0 8px 30px rgba(0,0,0,.28);
+    }
   }
 </style>
 </head>
@@ -153,9 +191,15 @@
     <button type="button" id="themeBtn">Theme</button>
   </header>
 
+  <div class="library-backdrop" id="libraryBackdrop"></div>
+
   <div class="layout">
-    <aside id="libraryPanel" class="hidden">
-      <input type="search" id="searchInput" placeholder="Search songs...">
+    <aside id="libraryPanel" class="hidden" aria-label="Song library">
+      <div class="library-head">
+        <span>Library <span class="library-count" id="libraryCount"></span></span>
+        <button type="button" class="library-close" id="libraryCloseBtn" aria-label="Close library">×</button>
+      </div>
+      <input type="search" id="searchInput" placeholder="Search songs..." autocomplete="off">
       <div class="song-list" id="songList"></div>
     </aside>
 
@@ -215,6 +259,9 @@
   let liveState = null;
   let activeSong = null;
   let librarySongs = [];
+  let filteredLibrarySongs = [];
+  let renderedLibraryCount = 0;
+  const LIBRARY_PAGE_SIZE = 120;
   let wsConn = null;
 
   // Team Chat state
@@ -233,8 +280,12 @@
   let activeToasts = [];
   const MAX_TOASTS = 2;
 
+  const headerEl = document.querySelector('header');
   const dotEl = document.getElementById('statusDot');
   const libraryPanel = document.getElementById('libraryPanel');
+  const libraryBackdrop = document.getElementById('libraryBackdrop');
+  const libraryCountEl = document.getElementById('libraryCount');
+  const libraryCloseBtn = document.getElementById('libraryCloseBtn');
   const searchInput = document.getElementById('searchInput');
   const songListEl = document.getElementById('songList');
   const followBtn = document.getElementById('followBtn');
@@ -271,9 +322,35 @@
     localStorage.setItem('pc_musician_theme', next);
   });
 
+  function syncHeaderHeight() {
+    if (!headerEl) return;
+    const h = Math.ceil(headerEl.getBoundingClientRect().height);
+    if (h > 0) document.documentElement.style.setProperty('--header-h', `${h}px`);
+  }
+  syncHeaderHeight();
+  window.addEventListener('resize', syncHeaderHeight);
+  if (typeof ResizeObserver !== 'undefined' && headerEl) {
+    new ResizeObserver(syncHeaderHeight).observe(headerEl);
+  }
+
+  function setLibraryOpen(open) {
+    libraryPanel.classList.toggle('hidden', !open);
+    const showBackdrop = open && window.innerWidth <= 760;
+    libraryBackdrop.classList.toggle('open', showBackdrop);
+    if (open) {
+      syncHeaderHeight();
+      loadLibrary();
+    }
+  }
+
   document.getElementById('libraryToggle').addEventListener('click', () => {
-    libraryPanel.classList.toggle('hidden');
-    if (!libraryPanel.classList.contains('hidden')) loadLibrary();
+    setLibraryOpen(libraryPanel.classList.contains('hidden'));
+  });
+  libraryCloseBtn.addEventListener('click', () => setLibraryOpen(false));
+  libraryBackdrop.addEventListener('click', () => setLibraryOpen(false));
+  window.addEventListener('resize', () => {
+    const open = !libraryPanel.classList.contains('hidden');
+    libraryBackdrop.classList.toggle('open', open && window.innerWidth <= 760);
   });
 
   followBtn.addEventListener('click', () => {
@@ -643,20 +720,64 @@
     } catch (_) {}
   }
 
-  function renderLibraryList() {
-    const q = (searchInput.value || '').trim().toLowerCase();
-    songListEl.innerHTML = '';
-    const filtered = librarySongs.filter(s =>
-      !q || s.title.toLowerCase().includes(q) || (s.artist || '').toLowerCase().includes(q)
-    );
-    for (const song of filtered) {
+  function appendLibraryChunk() {
+    const existingMore = songListEl.querySelector('.song-list-more');
+    if (existingMore) existingMore.remove();
+    if (renderedLibraryCount >= filteredLibrarySongs.length) return;
+
+    const end = Math.min(renderedLibraryCount + LIBRARY_PAGE_SIZE, filteredLibrarySongs.length);
+    const frag = document.createDocumentFragment();
+    for (let i = renderedLibraryCount; i < end; i++) {
+      const song = filteredLibrarySongs[i];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'song-item';
       btn.innerHTML = `<strong>${escapeHtml(song.title)}</strong><small>${escapeHtml([song.artist, song.key].filter(Boolean).join(' · '))}</small>`;
       btn.addEventListener('click', () => openLibrarySong(song.id));
-      songListEl.appendChild(btn);
+      frag.appendChild(btn);
     }
+    renderedLibraryCount = end;
+
+    if (renderedLibraryCount < filteredLibrarySongs.length) {
+      const remaining = filteredLibrarySongs.length - renderedLibraryCount;
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'song-list-more';
+      moreBtn.textContent = `Show more (${remaining} remaining)`;
+      moreBtn.addEventListener('click', appendLibraryChunk);
+      frag.appendChild(moreBtn);
+    }
+    songListEl.appendChild(frag);
+  }
+
+  songListEl.addEventListener('scroll', () => {
+    if (renderedLibraryCount >= filteredLibrarySongs.length) return;
+    if (songListEl.scrollTop + songListEl.clientHeight >= songListEl.scrollHeight - 240) {
+      appendLibraryChunk();
+    }
+  }, { passive: true });
+
+  function renderLibraryList() {
+    const q = (searchInput.value || '').trim().toLowerCase();
+    filteredLibrarySongs = librarySongs.filter(s =>
+      !q || s.title.toLowerCase().includes(q) || (s.artist || '').toLowerCase().includes(q)
+    );
+    renderedLibraryCount = 0;
+    songListEl.innerHTML = '';
+    songListEl.scrollTop = 0;
+    if (libraryCountEl) {
+      libraryCountEl.textContent = q
+        ? `(${filteredLibrarySongs.length} / ${librarySongs.length})`
+        : `(${librarySongs.length})`;
+    }
+    if (filteredLibrarySongs.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'color:var(--muted);font-size:.85rem;padding:.4rem .25rem;';
+      empty.textContent = 'No matching songs.';
+      songListEl.appendChild(empty);
+      return;
+    }
+    appendLibraryChunk();
   }
 
   async function openLibrarySong(id) {
@@ -669,7 +790,7 @@
       followBtn.textContent = 'Follow Regie: OFF';
       activeSong = song;
       renderSheet();
-      if (window.innerWidth <= 760) libraryPanel.classList.add('hidden');
+      if (window.innerWidth <= 760) setLibraryOpen(false);
     } catch (_) {}
   }
 

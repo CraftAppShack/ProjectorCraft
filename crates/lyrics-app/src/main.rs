@@ -1,5 +1,6 @@
 mod app;
 mod arrangement;
+mod beamer_process;
 mod fonts;
 mod i18n;
 mod native_dialog;
@@ -14,6 +15,9 @@ use crate::app::{APP_NAME, ProjectorCraftApp};
 
 fn main() -> eframe::Result {
     let icon = load_svg_icon(include_str!("../../../assets/logo.svg"));
+    if std::env::args().any(|arg| arg == beamer_process::BEAMER_CLI_FLAG) {
+        return beamer_process::run_standalone_beamer(icon);
+    }
     let options = NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 780.0])

@@ -193,10 +193,12 @@ pub fn library_entries(
     search_query: &str,
 ) -> Vec<LibrarySongEntry> {
     let normalized_query = normalized_sort_key(search_query);
-    let category_filtered = filter_summaries_by_categories(summaries, selected_categories);
-    let mut entries = Vec::new();
+    let mut keyed_entries = Vec::with_capacity(summaries.len());
 
-    for summary in category_filtered {
+    for summary in summaries {
+        if !matches_categories(summary, selected_categories) {
+            continue;
+        }
         let is_multilingual = summary.language_titles.len() > 1;
         for lang_title in &summary.language_titles {
             if !selected_languages.is_empty()
@@ -206,25 +208,41 @@ pub fn library_entries(
             {
                 continue;
             }
-            if !normalized_sort_key(&lang_title.title).contains(&normalized_query) {
+            let sort_key = normalized_sort_key(&lang_title.title);
+            if !normalized_query.is_empty() && !sort_key.contains(&normalized_query) {
                 continue;
             }
-            entries.push(LibrarySongEntry {
-                title: lang_title.title.clone(),
-                language: lang_title.language.clone(),
-                file_path: summary.file_path.clone(),
-                is_multilingual,
-            });
+            keyed_entries.push((
+                sort_key,
+                LibrarySongEntry {
+                    title: lang_title.title.clone(),
+                    language: lang_title.language.clone(),
+                    file_path: summary.file_path.clone(),
+                    is_multilingual,
+                },
+            ));
         }
     }
 
-    entries.sort_by(|left, right| {
-        normalized_sort_key(&left.title)
-            .cmp(&normalized_sort_key(&right.title))
-            .then_with(|| left.language.cmp(&right.language))
-            .then_with(|| left.file_path.cmp(&right.file_path))
+    keyed_entries.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.language.cmp(&right.1.language))
+            .then_with(|| left.1.file_path.cmp(&right.1.file_path))
     });
-    entries
+    keyed_entries
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect()
+}
+
+fn matches_categories(summary: &SongSummary, selected_categories: &[String]) -> bool {
+    selected_categories.iter().all(|selected| {
+        summary
+            .categories
+            .iter()
+            .any(|category| category.eq_ignore_ascii_case(selected))
+    })
 }
 
 pub fn filter_summaries_by_categories(
@@ -233,14 +251,7 @@ pub fn filter_summaries_by_categories(
 ) -> Vec<SongSummary> {
     summaries
         .iter()
-        .filter(|summary| {
-            selected_categories.iter().all(|selected| {
-                summary
-                    .categories
-                    .iter()
-                    .any(|category| category.eq_ignore_ascii_case(selected))
-            })
-        })
+        .filter(|summary| matches_categories(summary, selected_categories))
         .cloned()
         .collect()
 }
@@ -248,12 +259,16 @@ pub fn filter_summaries_by_categories(
 pub fn load_library(root: &Path) -> Vec<SongSummary> {
     let mut summaries = Vec::new();
     collect_summaries(root, &mut summaries);
-    summaries.sort_by(|left, right| {
-        normalized_sort_key(&left.title)
-            .cmp(&normalized_sort_key(&right.title))
-            .then_with(|| left.file_path.cmp(&right.file_path))
+    let mut keyed: Vec<(String, SongSummary)> = summaries
+        .into_iter()
+        .map(|summary| (normalized_sort_key(&summary.title), summary))
+        .collect();
+    keyed.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.file_path.cmp(&right.1.file_path))
     });
-    summaries
+    keyed.into_iter().map(|(_, summary)| summary).collect()
 }
 
 pub fn normalized_sort_key(value: &str) -> String {
@@ -619,5 +634,47 @@ mod tests {
         ));
 
         fs::remove_dir_all(parent).expect("temp parent dir should be removed");
+    }
+
+    #[test]
+    fn library_entries_handles_large_libraries_and_preserves_order() {
+        let summaries: Vec<SongSummary> = (0..3000)
+            .map(|idx| {
+                let title = format!("Synthetic Hymn {:04}", 2999 - idx);
+                let lang = if idx % 2 == 0 { "en" } else { "de" };
+                SongSummary {
+                    id: format!("id-{idx}"),
+                    title: title.clone(),
+                    default_language: lang.to_owned(),
+                    language_titles: vec![SongLanguageTitle {
+                        language: lang.to_owned(),
+                        title,
+                    }],
+                    file_path: PathBuf::from(format!("song-{idx}.json")),
+                    categories: vec![if idx % 3 == 0 {
+                        "Praise".to_owned()
+                    } else {
+                        "General".to_owned()
+                    }],
+                    genres: Vec::new(),
+                    tags: Vec::new(),
+                }
+            })
+            .collect();
+
+        let all = library_entries(&summaries, &[], &[], "");
+        assert_eq!(all.len(), 3000);
+        assert_eq!(all[0].title, "Synthetic Hymn 0000");
+        assert_eq!(all[2999].title, "Synthetic Hymn 2999");
+
+        let filtered = library_entries(
+            &summaries,
+            &["Praise".to_owned()],
+            &["en".to_owned()],
+            "000",
+        );
+        assert!(!filtered.is_empty());
+        assert!(filtered.iter().all(|entry| entry.language == "en"));
+        assert!(filtered.iter().all(|entry| entry.title.contains("000")));
     }
 }

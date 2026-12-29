@@ -8,7 +8,7 @@ mod modules;
 mod properties;
 mod ribbon;
 mod settings;
-mod sidebar;
+pub(crate) mod sidebar;
 mod song;
 mod song_view;
 
@@ -24,6 +24,7 @@ use crate::app::{
     AudioTagImportAction, BeamerViewportState, ImportConflictResolution, PendingCategoryAction,
     ProjectorCraftApp, beamer_viewport_id,
 };
+use crate::beamer_process::BeamerSyncResult;
 use crate::i18n::I18n;
 use crate::settings::PresentationStyle;
 use crate::theme::RibbonMode;
@@ -158,6 +159,12 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
     let viewport_id = beamer_viewport_id();
 
     if !app.beamer_window_open {
+        let _ = app.beamer_process.sync(
+            false,
+            &app.live_state.to_beamer_payload(),
+            &app.audience_presentation_style(),
+            "",
+        );
         if let Ok(mut state) = app.beamer_state.lock() {
             if state.open {
                 state.open = false;
@@ -172,6 +179,19 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
     let payload = app.live_state.to_beamer_payload();
     let style = app.audience_presentation_style();
     let hint_text = app.i18n.t("live-beamer-window-hint");
+
+    match app
+        .beamer_process
+        .sync(true, &payload, &style, &hint_text)
+    {
+        BeamerSyncResult::RunningDetached => return,
+        BeamerSyncResult::ClosedByUser | BeamerSyncResult::Closed => {
+            app.beamer_window_open = false;
+            return;
+        }
+        BeamerSyncResult::FallbackViewport => {}
+    }
+
     let mut needs_repaint = false;
     let mut closed_externally = false;
 
@@ -213,7 +233,7 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
     });
 }
 
-fn render_beamer_viewport_contents(
+pub(crate) fn render_beamer_viewport_contents(
     ui: &mut egui::Ui,
     shared: &Arc<Mutex<BeamerViewportState>>,
 ) {

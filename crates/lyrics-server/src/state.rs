@@ -51,6 +51,7 @@ pub(crate) enum ChatBroadcastEvent {
 #[derive(Clone, Debug)]
 pub(crate) struct ServerAuthPolicy {
     pub(crate) require_audience_pin: bool,
+    pub(crate) require_projector_pin: bool,
     pub(crate) audience_max_slots: Option<usize>,
     pub(crate) show_cookie_notice: bool,
     pub(crate) cookie_notice_text: Option<String>,

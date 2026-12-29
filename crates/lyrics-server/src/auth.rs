@@ -103,6 +103,10 @@ pub(crate) fn render_login_page(
     custom_cookie_notice: Option<&str>,
 ) -> Html<String> {
     let (title, subtitle) = match display {
+        DisplayRole::Projector => (
+            "Projector Access",
+            "Sign in with a Projector or Regie account to open the full-screen projection display.",
+        ),
         DisplayRole::Musician => (
             "Musician Access",
             "Sign in with your username and PIN to access chord sheets, library, and stage chat.",
@@ -144,10 +148,12 @@ pub(crate) fn render_login_page(
 
 fn sanitize_next_path(raw: &str, fallback: DisplayRole) -> &'static str {
     match raw.trim() {
+        "/projector" => "/projector",
         "/musician" => "/musician",
         "/prompter" => "/prompter",
         "/audience" => "/audience",
         _ => match fallback {
+            DisplayRole::Projector => "/projector",
             DisplayRole::Musician => "/musician",
             DisplayRole::Prompter => "/prompter",
             DisplayRole::Audience => "/audience",
@@ -158,6 +164,7 @@ fn sanitize_next_path(raw: &str, fallback: DisplayRole) -> &'static str {
 
 fn display_for_next_path(next_path: &str) -> DisplayRole {
     match next_path.trim() {
+        "/projector" => DisplayRole::Projector,
         "/prompter" => DisplayRole::Prompter,
         "/audience" => DisplayRole::Audience,
         _ => DisplayRole::Musician,
@@ -289,6 +296,36 @@ pub(crate) async fn require_audience_ws_if_enabled(
         return next.run(request).await;
     }
     require_display_api(state, request, next, DisplayRole::Audience).await
+}
+
+pub(crate) async fn require_projector_page_if_enabled(
+    State(state): State<ServerSharedState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let require_pin = state
+        .auth_policy
+        .lock()
+        .is_ok_and(|policy| policy.require_projector_pin);
+    if !require_pin {
+        return next.run(request).await;
+    }
+    require_display_page(state, request, next, DisplayRole::Projector, "/projector").await
+}
+
+pub(crate) async fn require_projector_ws_if_enabled(
+    State(state): State<ServerSharedState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let require_pin = state
+        .auth_policy
+        .lock()
+        .is_ok_and(|policy| policy.require_projector_pin);
+    if !require_pin {
+        return next.run(request).await;
+    }
+    require_display_api(state, request, next, DisplayRole::Projector).await
 }
 
 pub(crate) async fn post_login(
