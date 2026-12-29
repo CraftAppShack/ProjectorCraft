@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProjectorCraft — Audience</title>
+<style>
+  :root {
+    --bg: #f7f9fc; --fg: #18212f; --muted: #64748b; --card: #ffffff; --border: #dce3ed; --accent: #2667b1;
+  }
+  :root[data-theme="dark"] {
+    --bg: #12161d; --fg: #eef2f7; --muted: #98a6b8; --card: #1b212b; --border: #2e3746; --accent: #64a3e7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12161d; --fg: #eef2f7; --muted: #98a6b8; --card: #1b212b; --border: #2e3746; --accent: #64a3e7;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--fg); transition: background .2s, color .2s;
+  }
+  body.blackout { background: #000 !important; color: #000 !important; }
+  body.blackout header, body.blackout main, body.blackout footer { opacity: 0; pointer-events: none; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+    padding: .75rem 1.25rem; border-bottom: 1px solid var(--border); font-size: .9rem;
+  }
+  .title { font-weight: 600; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controls { display: flex; align-items: center; gap: .5rem; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+  .dot.ok { background: #22c55e; }
+  button {
+    border: 1px solid var(--border); background: var(--card); color: var(--fg);
+    border-radius: 6px; padding: .3rem .6rem; font-size: .82rem; cursor: pointer;
+  }
+  main {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 1.5rem 1.25rem; text-align: center; max-width: 820px; width: 100%; margin: 0 auto;
+  }
+  .lyrics { font-size: clamp(1.45rem, 4.5vw, 2.6rem); line-height: 1.5; font-weight: 500; }
+  .lyrics p { margin: .35em 0; }
+  .overlay {
+    margin-bottom: 1.5rem; padding: 1rem 1.4rem; border-radius: 12px;
+    background: var(--card); border: 1px solid var(--border); max-width: 680px; width: 100%;
+  }
+  .overlay-label { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 700; margin-bottom: .35rem; }
+  .overlay-big { font-size: clamp(2rem, 6vw, 3.6rem); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .overlay-text { font-size: clamp(1.15rem, 3vw, 1.65rem); line-height: 1.45; }
+  footer {
+    padding: .65rem 1.25rem; text-align: center; font-size: .78rem; color: var(--muted);
+    min-height: 2.1rem;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title" id="songTitle">ProjectorCraft</div>
+    <div class="controls">
+      <span class="dot" id="statusDot" title="Connection status"></span>
+      <button type="button" id="themeBtn">Theme</button>
+    </div>
+  </header>
+  <main>
+    <div id="overlayBox" class="overlay" hidden></div>
+    <div id="lyricsBox" class="lyrics"></div>
+  </main>
+  <footer id="copyrightFooter"></footer>
+
+<script>
+(() => {
+  const titleEl = document.getElementById('songTitle');
+  const overlayEl = document.getElementById('overlayBox');
+  const lyricsEl = document.getElementById('lyricsBox');
+  const copyrightEl = document.getElementById('copyrightFooter');
+  const dotEl = document.getElementById('statusDot');
+  const themeBtn = document.getElementById('themeBtn');
+
+  let currentState = null;
+  let clockTimer = null;
+
+  const savedTheme = localStorage.getItem('pc_audience_theme');
+  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  themeBtn.addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark' ||
+      (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+    const next = isDark ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('pc_audience_theme', next);
+  });
+
+  function formatCountdown(targetIso) {
+    const target = Date.parse(targetIso);
+    if (Number.isNaN(target)) return targetIso;
+    const diffSec = Math.max(0, Math.floor((target - Date.now()) / 1000));
+    const h = Math.floor(diffSec / 3600);
+    const m = Math.floor((diffSec % 3600) / 60);
+    const s = diffSec % 60;
+    const pad = n => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function renderOverlay(overlay) {
+    clearInterval(clockTimer);
+    clockTimer = null;
+    if (!overlay) { overlayEl.hidden = true; overlayEl.innerHTML = ''; return; }
+    overlayEl.hidden = false;
+
+    const update = () => {
+      overlayEl.innerHTML = '';
+      if (overlay.kind === 'clock') {
+        const div = document.createElement('div');
+        div.className = 'overlay-big';
+        div.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        overlayEl.appendChild(div);
+      } else if (overlay.kind === 'countdown') {
+        if (overlay.label) {
+          const lbl = document.createElement('div');
+          lbl.className = 'overlay-label';
+          lbl.textContent = overlay.label;
+          overlayEl.appendChild(lbl);
+        }
+        const div = document.createElement('div');
+        div.className = 'overlay-big';
+        div.textContent = formatCountdown(overlay.target_iso);
+        overlayEl.appendChild(div);
+      } else if (overlay.kind === 'info_text') {
+        const div = document.createElement('div');
+        div.className = 'overlay-text';
+        div.textContent = overlay.text || '';
+        overlayEl.appendChild(div);
+      } else if (overlay.kind === 'bible_verse') {
+        if (overlay.reference) {
+          const ref = document.createElement('div');
+          ref.className = 'overlay-label';
+          ref.textContent = overlay.reference;
+          overlayEl.appendChild(ref);
+        }
+        const div = document.createElement('div');
+        div.className = 'overlay-text';
+        div.textContent = overlay.text || '';
+        overlayEl.appendChild(div);
+      }
+    };
+    update();
+    if (overlay.kind === 'clock' || overlay.kind === 'countdown') {
+      clockTimer = setInterval(update, 500);
+    }
+  }
+
+  function render(state) {
+    currentState = state;
+    document.body.classList.toggle('blackout', Boolean(state.blackout));
+    titleEl.textContent = state.title || 'ProjectorCraft';
+    copyrightEl.textContent = state.copyright || '';
+    renderOverlay(state.stage_overlay);
+
+    lyricsEl.innerHTML = '';
+    if (!state.blackout && !state.clear_text && Array.isArray(state.lines)) {
+      for (const line of state.lines) {
+        const p = document.createElement('p');
+        p.textContent = line;
+        lyricsEl.appendChild(p);
+      }
+    }
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/audience`);
+    ws.onopen = () => dotEl.classList.add('ok');
+    ws.onmessage = (ev) => {
+      try { render(JSON.parse(ev.data)); } catch (_) {}
+    };
+    ws.onclose = () => {
+      dotEl.classList.remove('ok');
+      setTimeout(connect, 1500);
+    };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

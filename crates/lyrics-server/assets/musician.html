@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProjectorCraft — Musician</title>
+<style>
+  :root {
+    --bg:#f5f7fa; --panel:#ffffff; --fg:#1e293b; --muted:#64748b; --border:#d4dce6;
+    --accent:#2667b1; --chord:#1d5fa7; --highlight:#e5f1fc; --danger:#c62828;
+  }
+  :root[data-theme="dark"] {
+    --bg:#151921; --panel:#1e242e; --fg:#e8eef5; --muted:#9aa7b8; --border:#313b4b;
+    --accent:#64a3e7; --chord:#7cc0ff; --highlight:#23354c; --danger:#f87171;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg:#151921; --panel:#1e242e; --fg:#e8eef5; --muted:#9aa7b8; --border:#313b4b;
+      --accent:#64a3e7; --chord:#7cc0ff; --highlight:#23354c; --danger:#f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); display:flex; flex-direction:column; min-height:100vh; }
+  header {
+    position:sticky; top:0; z-index:20; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem;
+    padding:.65rem 1rem; background:var(--panel); border-bottom:1px solid var(--border);
+  }
+  .brand { font-weight:700; margin-right:auto; display:flex; align-items:center; gap:.5rem; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#94a3b8; }
+  .dot.ok { background:#22c55e; }
+  .ctrl-group { display:inline-flex; align-items:center; gap:.3rem; background:var(--bg); border:1px solid var(--border); border-radius:7px; padding:.22rem .45rem; font-size:.84rem; }
+  button, select, input {
+    font:inherit; color:var(--fg); background:var(--panel); border:1px solid var(--border);
+    border-radius:6px; padding:.3rem .6rem; cursor:pointer;
+  }
+  button:disabled, input:disabled, select:disabled { opacity:.55; cursor:not-allowed; }
+  button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .unread-badge {
+    display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px;
+    padding:0 5px; margin-left:5px; border-radius:999px; background:var(--danger); color:#fff;
+    font-size:.72rem; font-weight:700;
+  }
+  .unread-badge[hidden] { display:none; }
+  .layout { flex:1; display:flex; min-height:0; }
+  aside {
+    width:290px; max-width:85vw; background:var(--panel); border-right:1px solid var(--border);
+    padding:.75rem; display:flex; flex-direction:column; gap:.5rem; overflow:auto;
+  }
+  aside.hidden { display:none; }
+  .song-list { display:flex; flex-direction:column; gap:.3rem; overflow:auto; }
+  .song-item {
+    display:flex; flex-direction:column; text-align:left; padding:.5rem .65rem;
+    border-radius:6px; border:1px solid transparent; background:transparent;
+  }
+  .song-item:hover { background:var(--highlight); border-color:var(--border); }
+  .song-item small { color:var(--muted); font-size:.76rem; }
+  main { flex:1; padding:1.25rem 1.5rem 3rem; max-width:960px; margin:0 auto; width:100%; }
+  .meta { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.75rem; border-bottom:1px solid var(--border); padding-bottom:.75rem; margin-bottom:1rem; }
+  .meta h1 { margin:0; font-size:1.65rem; }
+  .meta .sub { color:var(--muted); font-size:.95rem; }
+  .badges { display:flex; flex-wrap:wrap; gap:.4rem; font-size:.84rem; }
+  .badge { background:var(--highlight); color:var(--accent); border-radius:999px; padding:.2rem .65rem; font-weight:600; }
+  .section { margin-bottom:1.15rem; padding:.75rem .9rem; border-radius:8px; border:1px solid transparent; }
+  .section.active-sec { background:var(--highlight); border-color:var(--accent); }
+  .section-label { font-size:.82rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); margin-bottom:.4rem; }
+  .line { display:flex; flex-wrap:wrap; align-items:flex-end; margin:.2rem 0; min-height:1.45em; }
+  .seg { display:inline-flex; flex-direction:column; margin-right:0; }
+  .chord { color:var(--chord); font-weight:700; font-size:.88em; line-height:1.15; min-height:1.15em; padding-right:.3rem; white-space:pre; }
+  .lyric { font-size:1.08rem; line-height:1.35; white-space:pre-wrap; }
+  .comment { font-style:italic; color:var(--muted); margin:.35rem 0; font-size:.92rem; }
+  .suggest-bar { margin-top:1.25rem; padding:.85rem; background:var(--panel); border:1px solid var(--border); border-radius:8px; display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+  .suggest-bar input { flex:1; min-width:140px; cursor:text; }
+  .toast { font-size:.85rem; color:var(--accent); font-weight:600; }
+
+  /* Anti-spam non-blocking toast banners (max 2 simultaneously) */
+  .chat-toasts {
+    position:fixed; right:1rem; bottom:1rem; z-index:45;
+    display:flex; flex-direction:column; gap:.5rem; max-width:min(360px, 92vw); pointer-events:none;
+  }
+  .chat-toast-item {
+    pointer-events:auto; cursor:pointer; background:var(--panel); color:var(--fg);
+    border:1px solid var(--accent); border-left:4px solid var(--accent); border-radius:8px;
+    padding:.65rem .85rem; box-shadow:0 6px 20px rgba(0,0,0,.22); font-size:.9rem;
+  }
+  .chat-toast-meta { font-size:.76rem; color:var(--accent); font-weight:700; margin-bottom:.2rem; }
+
+  /* Collapsible right-side Team Chat drawer */
+  .chat-drawer {
+    position:fixed; top:56px; right:0; bottom:0; width:340px; max-width:94vw; z-index:40;
+    background:var(--panel); border-left:1px solid var(--border);
+    box-shadow:-6px 0 24px rgba(0,0,0,.18); display:flex; flex-direction:column;
+  }
+  .chat-drawer[hidden] { display:none; }
+  .chat-drawer-head {
+    display:flex; align-items:center; justify-content:space-between; gap:.5rem;
+    padding:.65rem .85rem; border-bottom:1px solid var(--border); font-weight:700;
+  }
+  .chat-status-note {
+    padding:.45rem .85rem; background:var(--highlight); border-bottom:1px solid var(--border);
+    color:var(--danger); font-size:.82rem; font-weight:600;
+  }
+  .chat-status-note[hidden] { display:none; }
+  .chat-messages {
+    flex:1; overflow:auto; padding:.75rem; display:flex; flex-direction:column; gap:.5rem;
+  }
+  .chat-msg {
+    padding:.5rem .65rem; border-radius:8px; background:var(--bg); border:1px solid var(--border);
+    font-size:.9rem; word-break:break-word;
+  }
+  .chat-msg.from-regie { border-color:var(--accent); background:var(--highlight); }
+  .chat-msg.from-self { margin-left:1rem; }
+  .chat-msg-head { display:flex; justify-content:space-between; gap:.4rem; font-size:.75rem; color:var(--muted); margin-bottom:.2rem; }
+  .chat-msg-head strong { color:var(--fg); }
+  .chat-msg-tag { color:var(--accent); font-weight:600; }
+  .chat-compose {
+    border-top:1px solid var(--border); padding:.65rem; display:flex; flex-direction:column; gap:.45rem;
+    background:var(--panel);
+  }
+  .chat-compose-row { display:flex; gap:.4rem; align-items:center; }
+  .chat-compose-row input { flex:1; cursor:text; min-width:0; }
+  .chat-error { font-size:.78rem; color:var(--danger); min-height:1em; }
+
+  @media (max-width: 760px) {
+    aside { position:fixed; top:56px; bottom:0; left:0; z-index:30; box-shadow:0 8px 30px rgba(0,0,0,.25); }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot" id="statusDot"></span>
+      <span>Musician</span>
+    </div>
+    <button type="button" id="libraryToggle">Library</button>
+    <button type="button" id="followBtn" class="active">Follow Regie: ON</button>
+    <div class="ctrl-group">
+      <span>Transpose</span>
+      <button type="button" id="trDown">-</button>
+      <strong id="trVal">0</strong>
+      <button type="button" id="trUp">+</button>
+    </div>
+    <div class="ctrl-group">
+      <label for="capoSel">Capo</label>
+      <select id="capoSel">
+        <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+        <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+        <option value="6">6</option><option value="7">7</option>
+      </select>
+    </div>
+    <button type="button" id="chatToggleBtn" hidden>
+      Chat<span class="unread-badge" id="chatUnreadBadge" hidden>0</span>
+    </button>
+    <button type="button" id="themeBtn">Theme</button>
+  </header>
+
+  <div class="layout">
+    <aside id="libraryPanel" class="hidden">
+      <input type="search" id="searchInput" placeholder="Search songs...">
+      <div class="song-list" id="songList"></div>
+    </aside>
+
+    <main>
+      <div class="meta">
+        <div>
+          <h1 id="songTitle">Waiting for Regie...</h1>
+          <div class="sub" id="songSubtitle"></div>
+        </div>
+        <div class="badges" id="badges"></div>
+      </div>
+
+      <div id="sheet"></div>
+
+      <div class="suggest-bar">
+        <input type="text" id="musicianName" placeholder="Your name (optional)">
+        <input type="text" id="queueNote" placeholder="Note for Regie (optional)">
+        <button type="button" id="suggestBtn" class="active">Suggest song to Regie</button>
+        <span class="toast" id="toast"></span>
+      </div>
+    </main>
+  </div>
+
+  <!-- Non-blocking anti-spam chat toast container -->
+  <div class="chat-toasts" id="chatToasts" hidden></div>
+
+  <!-- Collapsible Team Chat drawer -->
+  <section class="chat-drawer" id="chatDrawer" hidden aria-label="Team Chat">
+    <div class="chat-drawer-head">
+      <span>Team Chat</span>
+      <button type="button" id="chatCloseBtn">×</button>
+    </div>
+    <div class="chat-status-note" id="chatStatusNote" hidden></div>
+    <div class="chat-messages" id="chatMessages"></div>
+    <form class="chat-compose" id="chatForm">
+      <div class="chat-compose-row">
+        <label for="chatRecipient" style="font-size:.8rem;color:var(--muted);">To:</label>
+        <select id="chatRecipient" style="flex:1;"></select>
+      </div>
+      <div class="chat-compose-row">
+        <input type="text" id="chatInput" maxlength="300" placeholder="Message..." autocomplete="off">
+        <button type="submit" id="chatSendBtn" class="active">Send</button>
+      </div>
+      <div class="chat-error" id="chatError"></div>
+    </form>
+  </section>
+
+<script>
+(() => {
+  const NOTES_SHARP = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+  const NOTES_FLAT  = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+  const NOTE_INDEX = { C:0,'C#':1,Db:1,D:2,'D#':3,Eb:3,E:4,F:5,'F#':6,Gb:6,G:7,'G#':8,Ab:8,A:9,'A#':10,Bb:10,B:11,H:11 };
+
+  let followMode = true;
+  let transpose = 0;
+  let capo = 0;
+  let liveState = null;
+  let activeSong = null;
+  let librarySongs = [];
+  let wsConn = null;
+
+  // Team Chat state
+  let chatState = {
+    plugin_enabled: false,
+    chat_enabled: true,
+    regie_display_name: 'Regie',
+    self_user_id: '',
+    self_display_name: '',
+    self_muted: false,
+    participants: [],
+    messages: [],
+  };
+  let chatDrawerOpen = false;
+  let unreadCount = 0;
+  let activeToasts = [];
+  const MAX_TOASTS = 2;
+
+  const dotEl = document.getElementById('statusDot');
+  const libraryPanel = document.getElementById('libraryPanel');
+  const searchInput = document.getElementById('searchInput');
+  const songListEl = document.getElementById('songList');
+  const followBtn = document.getElementById('followBtn');
+  const trValEl = document.getElementById('trVal');
+  const capoSel = document.getElementById('capoSel');
+  const titleEl = document.getElementById('songTitle');
+  const subEl = document.getElementById('songSubtitle');
+  const badgesEl = document.getElementById('badges');
+  const sheetEl = document.getElementById('sheet');
+  const toastEl = document.getElementById('toast');
+  const musicianNameEl = document.getElementById('musicianName');
+
+  const chatToggleBtn = document.getElementById('chatToggleBtn');
+  const chatUnreadBadge = document.getElementById('chatUnreadBadge');
+  const chatToastsEl = document.getElementById('chatToasts');
+  const chatDrawerEl = document.getElementById('chatDrawer');
+  const chatStatusNoteEl = document.getElementById('chatStatusNote');
+  const chatMessagesEl = document.getElementById('chatMessages');
+  const chatRecipientEl = document.getElementById('chatRecipient');
+  const chatInputEl = document.getElementById('chatInput');
+  const chatSendBtn = document.getElementById('chatSendBtn');
+  const chatErrorEl = document.getElementById('chatError');
+
+  const savedTheme = localStorage.getItem('pc_musician_theme');
+  if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  const savedName = localStorage.getItem('pc_musician_name');
+  if (savedName) musicianNameEl.value = savedName;
+
+  document.getElementById('themeBtn').addEventListener('click', () => {
+    const isDark = document.documentElement.dataset.theme === 'dark' ||
+      (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+    const next = isDark ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('pc_musician_theme', next);
+  });
+
+  document.getElementById('libraryToggle').addEventListener('click', () => {
+    libraryPanel.classList.toggle('hidden');
+    if (!libraryPanel.classList.contains('hidden')) loadLibrary();
+  });
+
+  followBtn.addEventListener('click', () => {
+    followMode = !followMode;
+    followBtn.classList.toggle('active', followMode);
+    followBtn.textContent = followMode ? 'Follow Regie: ON' : 'Follow Regie: OFF';
+    if (followMode && liveState) applyLiveState(liveState);
+  });
+
+  document.getElementById('trDown').addEventListener('click', () => { transpose = Math.max(-11, transpose - 1); updateTransposition(); });
+  document.getElementById('trUp').addEventListener('click', () => { transpose = Math.min(11, transpose + 1); updateTransposition(); });
+  capoSel.addEventListener('change', () => { capo = Number(capoSel.value) || 0; renderSheet(); });
+  searchInput.addEventListener('input', renderLibraryList);
+
+  musicianNameEl.addEventListener('change', () => {
+    const clean = musicianNameEl.value.trim();
+    localStorage.setItem('pc_musician_name', clean);
+    if (clean && wsConn && wsConn.readyState === WebSocket.OPEN) {
+      wsConn.send(JSON.stringify({ action: 'chat_rename', display_name: clean }));
+    }
+  });
+
+  function setChatDrawerOpen(open) {
+    chatDrawerOpen = open && chatState.plugin_enabled;
+    chatDrawerEl.hidden = !chatDrawerOpen;
+    chatToggleBtn.classList.toggle('active', chatDrawerOpen);
+    if (chatDrawerOpen) {
+      unreadCount = 0;
+      updateUnreadBadge();
+      clearChatToasts();
+      scrollChatToBottom();
+    }
+  }
+
+  chatToggleBtn.addEventListener('click', () => setChatDrawerOpen(!chatDrawerOpen));
+  document.getElementById('chatCloseBtn').addEventListener('click', () => setChatDrawerOpen(false));
+
+  document.getElementById('chatForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    chatErrorEl.textContent = '';
+    if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return;
+    if (!chatState.plugin_enabled || !chatState.chat_enabled || chatState.self_muted) return;
+    const text = chatInputEl.value.trim();
+    if (!text) return;
+    const val = chatRecipientEl.value || 'regie';
+    let recipient = { kind: 'regie' };
+    if (val === 'all') recipient = { kind: 'all' };
+    else if (val.startsWith('user:')) recipient = { kind: 'user', user_id: val.slice(5) };
+
+    wsConn.send(JSON.stringify({ action: 'chat_send', recipient, text }));
+    chatInputEl.value = '';
+  });
+
+  function updateUnreadBadge() {
+    if (unreadCount > 0 && !chatDrawerOpen) {
+      chatUnreadBadge.hidden = false;
+      chatUnreadBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+    } else {
+      chatUnreadBadge.hidden = true;
+    }
+  }
+
+  function clearChatToasts() {
+    for (const item of activeToasts) clearTimeout(item.timer);
+    activeToasts = [];
+    chatToastsEl.innerHTML = '';
+  }
+
+  function showChatToast(msg) {
+    if (!chatState.plugin_enabled || chatDrawerOpen) return;
+    while (activeToasts.length >= MAX_TOASTS) {
+      const oldest = activeToasts.shift();
+      clearTimeout(oldest.timer);
+      oldest.el.remove();
+    }
+    const el = document.createElement('div');
+    el.className = 'chat-toast-item';
+    const recipientTag = formatRecipientTag(msg);
+    el.innerHTML = `<div class="chat-toast-meta">${escapeHtml(msg.sender_name)} ${escapeHtml(recipientTag)}</div><div>${escapeHtml(msg.text)}</div>`;
+    el.addEventListener('click', () => setChatDrawerOpen(true));
+    chatToastsEl.appendChild(el);
+    const secs = Math.max(2, Number(msg.auto_hide_secs) || 10);
+    const entry = {
+      el,
+      timer: setTimeout(() => {
+        el.remove();
+        activeToasts = activeToasts.filter(t => t !== entry);
+      }, secs * 1000),
+    };
+    activeToasts.push(entry);
+  }
+
+  function formatRecipientTag(msg) {
+    const r = msg.recipient || {};
+    if (r.kind === 'all') return '[Alle]';
+    if (r.kind === 'regie') return `[-> ${chatState.regie_display_name || 'Regie'}]`;
+    if (r.kind === 'user') {
+      if (r.user_id === chatState.self_user_id) return '[DM]';
+      const peer = (chatState.participants || []).find(p => p.user_id === r.user_id);
+      return `[-> ${peer ? peer.display_name : r.user_id}]`;
+    }
+    return '';
+  }
+
+  function formatTime(ms) {
+    try {
+      return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function renderChatRecipients() {
+    const prev = chatRecipientEl.value || 'regie';
+    chatRecipientEl.innerHTML = '';
+    const regieName = chatState.regie_display_name || 'Regie';
+
+    const optRegie = document.createElement('option');
+    optRegie.value = 'regie';
+    optRegie.textContent = regieName;
+    chatRecipientEl.appendChild(optRegie);
+
+    const optAll = document.createElement('option');
+    optAll.value = 'all';
+    optAll.textContent = 'Alle';
+    chatRecipientEl.appendChild(optAll);
+
+    for (const p of (chatState.participants || [])) {
+      if (p.role !== 'musician' || p.user_id === chatState.self_user_id) continue;
+      const opt = document.createElement('option');
+      opt.value = `user:${p.user_id}`;
+      opt.textContent = p.display_name || p.user_id;
+      chatRecipientEl.appendChild(opt);
+    }
+
+    const exists = Array.from(chatRecipientEl.options).some(o => o.value === prev);
+    chatRecipientEl.value = exists ? prev : 'regie';
+  }
+
+  function renderChatMessages() {
+    chatMessagesEl.innerHTML = '';
+    for (const msg of (chatState.messages || [])) {
+      chatMessagesEl.appendChild(buildMessageElement(msg));
+    }
+    scrollChatToBottom();
+  }
+
+  function buildMessageElement(msg) {
+    const box = document.createElement('div');
+    const isSelf = msg.sender_id === chatState.self_user_id;
+    const isRegie = msg.sender_role === 'regie';
+    box.className = 'chat-msg' + (isRegie ? ' from-regie' : '') + (isSelf ? ' from-self' : '');
+    box.innerHTML = `<div class="chat-msg-head"><span><strong>${escapeHtml(msg.sender_name)}</strong> <span class="chat-msg-tag">${escapeHtml(formatRecipientTag(msg))}</span></span><span>${escapeHtml(formatTime(msg.timestamp_ms))}</span></div><div>${escapeHtml(msg.text)}</div>`;
+    return box;
+  }
+
+  function scrollChatToBottom() {
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  function renderChatControlsState() {
+    const enabled = !!chatState.plugin_enabled;
+    chatToggleBtn.hidden = !enabled;
+    chatToastsEl.hidden = !enabled;
+    if (!enabled) {
+      setChatDrawerOpen(false);
+      clearChatToasts();
+      return;
+    }
+
+    const blocked = !chatState.chat_enabled || chatState.self_muted;
+    chatInputEl.disabled = blocked;
+    chatSendBtn.disabled = blocked;
+    chatRecipientEl.disabled = blocked;
+
+    if (!chatState.chat_enabled) {
+      chatStatusNoteEl.hidden = false;
+      chatStatusNoteEl.textContent = `Chat paused by ${chatState.regie_display_name || 'Regie'}.`;
+    } else if (chatState.self_muted) {
+      chatStatusNoteEl.hidden = false;
+      chatStatusNoteEl.textContent = `You have been muted by ${chatState.regie_display_name || 'Regie'}.`;
+    } else {
+      chatStatusNoteEl.hidden = true;
+      chatStatusNoteEl.textContent = '';
+    }
+  }
+
+  function handleChatEvent(ev) {
+    if (ev.event === 'chat_snapshot' && ev.payload) {
+      chatState = ev.payload;
+      if (!musicianNameEl.value.trim() && chatState.self_display_name && chatState.self_display_name !== 'Musician') {
+        musicianNameEl.value = chatState.self_display_name;
+      }
+      renderChatControlsState();
+      renderChatRecipients();
+      renderChatMessages();
+    } else if (ev.event === 'chat_message' && ev.message) {
+      const msg = ev.message;
+      chatState.messages = chatState.messages || [];
+      if (!chatState.messages.some(m => m.id === msg.id)) {
+        chatState.messages.push(msg);
+        if (chatState.messages.length > 150) chatState.messages.shift();
+        chatMessagesEl.appendChild(buildMessageElement(msg));
+        scrollChatToBottom();
+        if (!chatDrawerOpen && msg.sender_id !== chatState.self_user_id) {
+          unreadCount += 1;
+          updateUnreadBadge();
+          showChatToast(msg);
+        }
+      }
+    } else if (ev.event === 'chat_error') {
+      chatErrorEl.textContent = ev.message || 'Could not send message.';
+      setTimeout(() => {
+        if (chatErrorEl.textContent === (ev.message || 'Could not send message.')) {
+          chatErrorEl.textContent = '';
+        }
+      }, 5000);
+    }
+  }
+
+  function updateTransposition() {
+    trValEl.textContent = transpose > 0 ? `+${transpose}` : String(transpose);
+    renderSheet();
+  }
+
+  function transposeChord(chord, semitones) {
+    if (!semitones) return chord;
+    return chord.replace(/^([A-GH][#b]?)(.*)$/i, (_, root, suffix) => {
+      const normalized = root.charAt(0).toUpperCase() + (root.slice(1) || '');
+      const idx = NOTE_INDEX[normalized];
+      if (idx === undefined) return chord;
+      const nextIdx = (idx + semitones % 12 + 12) % 12;
+      const useFlat = root.includes('b');
+      const nextRoot = (useFlat ? NOTES_FLAT : NOTES_SHARP)[nextIdx];
+      const slashIdx = suffix.indexOf('/');
+      if (slashIdx !== -1) {
+        const mainPart = suffix.slice(0, slashIdx);
+        const bassPart = suffix.slice(slashIdx + 1);
+        return nextRoot + mainPart + '/' + transposeChord(bassPart, semitones);
+      }
+      return nextRoot + suffix;
+    });
+  }
+
+  function parseSections(chordpro) {
+    const sections = [];
+    let current = { label: '', lines: [] };
+    const pushCurrent = () => {
+      if (current.label || current.lines.length) sections.push(current);
+      current = { label: '', lines: [] };
+    };
+    for (const rawLine of (chordpro || '').split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      const startMatch = trimmed.match(/^\{(?:start_of_\w+|so[vcbr])(?::\s*(.*?))?\}$/i);
+      const endMatch = trimmed.match(/^\{(?:end_of_\w+|eo[vcbr])\}$/i);
+      const metaMatch = trimmed.match(/^\{(?:t|title|st|subtitle|artist|key|tempo|time|capo|copyright):/i);
+      if (startMatch) {
+        pushCurrent();
+        current.label = (startMatch[1] || '').trim();
+      } else if (endMatch) {
+        pushCurrent();
+      } else if (metaMatch) {
+        continue;
+      } else {
+        current.lines.push(rawLine);
+      }
+    }
+    pushCurrent();
+    return sections;
+  }
+
+  function renderLine(line, shift) {
+    const trimmed = line.trim();
+    const comment = trimmed.match(/^\{(?:c|comment):\s*(.*)\}$/i);
+    if (comment) {
+      const div = document.createElement('div');
+      div.className = 'comment';
+      div.textContent = comment[1];
+      return div;
+    }
+    const row = document.createElement('div');
+    row.className = 'line';
+    const re = /\[([^\]]+)\]/g;
+    let last = 0, match, pendingChord = '';
+    const addSeg = (chord, lyric) => {
+      const seg = document.createElement('span');
+      seg.className = 'seg';
+      const cEl = document.createElement('span');
+      cEl.className = 'chord';
+      cEl.textContent = chord ? transposeChord(chord, shift) : ' ';
+      const lEl = document.createElement('span');
+      lEl.className = 'lyric';
+      lEl.textContent = lyric || (chord ? ' ' : '');
+      seg.appendChild(cEl);
+      seg.appendChild(lEl);
+      row.appendChild(seg);
+    };
+    while ((match = re.exec(line)) !== null) {
+      const textBefore = line.slice(last, match.index);
+      if (pendingChord || textBefore) addSeg(pendingChord, textBefore);
+      pendingChord = match[1].trim();
+      last = re.lastIndex;
+    }
+    const tail = line.slice(last);
+    if (pendingChord || tail) addSeg(pendingChord, tail);
+    return row;
+  }
+
+  function renderSheet() {
+    if (!activeSong) return;
+    titleEl.textContent = activeSong.title || 'Untitled';
+    subEl.textContent = activeSong.subtitle || '';
+    const effectiveShift = transpose - capo;
+    badgesEl.innerHTML = '';
+    if (activeSong.key) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = `Key: ${transposeChord(activeSong.key, effectiveShift)}`;
+      badgesEl.appendChild(b);
+    }
+    if (capo > 0) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = `Capo ${capo}`;
+      badgesEl.appendChild(b);
+    }
+
+    sheetEl.innerHTML = '';
+    const sections = parseSections(activeSong.chordpro || '');
+    const activeIdx = followMode && liveState ? liveState.current_section_index : null;
+    sections.forEach((sec, idx) => {
+      const box = document.createElement('div');
+      box.className = 'section' + (activeIdx === idx ? ' active-sec' : '');
+      if (sec.label) {
+        const lbl = document.createElement('div');
+        lbl.className = 'section-label';
+        lbl.textContent = sec.label;
+        box.appendChild(lbl);
+      }
+      for (const line of sec.lines) {
+        box.appendChild(renderLine(line, effectiveShift));
+      }
+      sheetEl.appendChild(box);
+      if (activeIdx === idx) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
+  function applyLiveState(state) {
+    liveState = state;
+    if (!followMode) return;
+    activeSong = {
+      id: state.active_song_id || '',
+      title: state.title || 'Waiting for Regie...',
+      subtitle: state.subtitle || '',
+      key: state.key || '',
+      chordpro: state.full_chordpro || (state.lines || []).join('\n'),
+    };
+    renderSheet();
+  }
+
+  async function loadLibrary() {
+    try {
+      const res = await fetch('/api/songs');
+      if (!res.ok) return;
+      librarySongs = await res.json();
+      renderLibraryList();
+    } catch (_) {}
+  }
+
+  function renderLibraryList() {
+    const q = (searchInput.value || '').trim().toLowerCase();
+    songListEl.innerHTML = '';
+    const filtered = librarySongs.filter(s =>
+      !q || s.title.toLowerCase().includes(q) || (s.artist || '').toLowerCase().includes(q)
+    );
+    for (const song of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'song-item';
+      btn.innerHTML = `<strong>${escapeHtml(song.title)}</strong><small>${escapeHtml([song.artist, song.key].filter(Boolean).join(' · '))}</small>`;
+      btn.addEventListener('click', () => openLibrarySong(song.id));
+      songListEl.appendChild(btn);
+    }
+  }
+
+  async function openLibrarySong(id) {
+    try {
+      const res = await fetch(`/api/songs/${encodeURIComponent(id)}`);
+      if (!res.ok) return;
+      const song = await res.json();
+      followMode = false;
+      followBtn.classList.remove('active');
+      followBtn.textContent = 'Follow Regie: OFF';
+      activeSong = song;
+      renderSheet();
+      if (window.innerWidth <= 760) libraryPanel.classList.add('hidden');
+    } catch (_) {}
+  }
+
+  document.getElementById('suggestBtn').addEventListener('click', async () => {
+    if (!activeSong || !activeSong.id) {
+      toastEl.textContent = 'Select a song from the library first.';
+      return;
+    }
+    const payload = {
+      song_id: activeSong.id,
+      title: activeSong.title,
+      requested_by: musicianNameEl.value.trim(),
+      note: document.getElementById('queueNote').value.trim(),
+    };
+    try {
+      const res = await fetch('/api/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        document.getElementById('queueNote').value = '';
+        toastEl.textContent = `Suggested "${activeSong.title}" to Regie!`;
+        setTimeout(() => { toastEl.textContent = ''; }, 3000);
+      } else {
+        toastEl.textContent = 'Could not send suggestion.';
+      }
+    } catch (_) {
+      toastEl.textContent = 'Network error.';
+    }
+  });
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const params = new URLSearchParams(location.search);
+    const localName = (musicianNameEl.value || '').trim();
+    if (localName && !params.get('name')) params.set('name', localName);
+    const qs = params.toString();
+    const ws = new WebSocket(`${proto}//${location.host}/ws/musician${qs ? '?' + qs : ''}`);
+    wsConn = ws;
+    ws.onopen = () => dotEl.classList.add('ok');
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && typeof data.event === 'string' && data.event.startsWith('chat_')) {
+          handleChatEvent(data);
+        } else {
+          applyLiveState(data);
+        }
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      dotEl.classList.remove('ok');
+      setTimeout(connect, 1500);
+    };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

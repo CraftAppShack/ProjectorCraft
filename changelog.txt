@@ -1,0 +1,41 @@
+Change-Log:
+- Projekt von PerformCraft in ProjectorCraft umbenannt; Strings, Dokumentation und Dateinamen angepasst.
+- Song-Datenmodell gemäß docs/example_song_schema.json in lyrics-core implementiert.
+- JSON-Deserialisierung, Serialisierung und Schema-Version 1 für Songs ergänzt.
+- Native Öffnen-/Speichern-Dialoge mit rfd implementiert.
+- Songs aus JSON öffnen, als JSON speichern und per Save As in eine neue Datei schreiben.
+- Pfade plattformunabhängig über PathBuf und rfd behandelt; keine hartcodierten Pfadtrenner.
+- Song-Schema-Tests mit example_song_schema.json ergänzt.
+- Song-Editor: Titel "Song Management" und Untertitel entfernt.
+- Title-Feld nach oben verschoben und auf volle Breite gesetzt.
+- Credits-Gruppe als auf-/zuklappbarer Bereich eingeführt.
+- Artist im zugeklappten Zustand allein sichtbar; aufgeklappt alle Credits.
+- Credits um Role, Name und Language erweitert.
+- Mehrere Credits pro Rolle sowie Hinzufügen/Löschen unterstützt.
+- Role als Combobox mit Schema-Rollen umgesetzt.
+- Language als ISO-639-1-Combobox umgesetzt.
+- Rechte Properties-Seitenliste mit Musical, Classification, Language, Copyright & Rights, References, Links & Media, Custom Fields und File Info ergänzt.
+- Properties-Seitenliste über Ribbon-Button ein-/ausblendbar.
+- Klassischen ChordPro-Editor standardmäßig aktiviert.
+- Arrangement-Editor als optionalen Umschalter im Ribbon ergänzt.
+- Arrangement-Editor in 50/50-Aufteilung mit resizable Spalten umgesetzt.
+- Arrangement: Komponenten per Drag & Drop sortieren und aus dem Component Toolkit einfügen.
+- Component-Karten links/rechts einheitlich gestaltet.
+- Component-Grabber auf eigene obere Zeile ausgelagert.
+- Component-Karten mit Typ-Combobox, rotem Entfernen-X und Schloss-Toggle versehen.
+- Component-Text direkt editierbar; Änderungen synchronisieren verknüpfte Arrangement-Einträge.
+- Locked sperrt nur die Synchronisierung, nicht die lokale Bearbeitung.
+- Dropzone auf die gesamte linke Arrangement-Spalte erweitert.
+- Drop auf eine bestehende Karte fügt die Komponente davor ein.
+- Silbenzähler pro Textzeile mit multilingualer Heuristik ergänzt.
+- Begriffe konsistent vereinheitlicht: "Module" -> "Component", "Song Structure" -> "Arrangement".
+
+Architekturentscheidungen:
+- Song-Datenmodell bleibt in lyrics-core; UI und Dateidialoge liegen in lyrics-app.
+- JSON-Songs verwenden Serde und eine explizite schema_version; unbekannte Versionen werden abgelehnt.
+- Dateidialoge verwenden rfd; Pfade werden als PathBuf geführt und plattformunabhängig verarbeitet.
+- Klassischer Text-Editor bleibt Standard; strukturierter Arrangement-Editor ist optional.
+- Properties-Seitenliste bleibt vom Editor-Modus getrennt und wird über das Ribbon gesteuert.
+- Arrangement und Components sind UI-Zustände; das persistierte Song-Modell bleibt das Datenmodell der lyrics-core.
+- Locked ist bewusst nur ein Synchronisierungsschalter, nicht ein Bearbeitungsschutz.
+- Silbenzählung ist eine approximative, sprachunabhängige Heuristik ohne Wörterbuch-Abhängigkeit.

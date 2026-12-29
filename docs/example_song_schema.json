@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "slug": "silent-night",
+  "data_type": "song",
+
+  "metadata": {
+    "categories": ["Christmas", "Lobpreis", "Deutsch"],
+    "genres": ["Ballad"],
+    "album": "Weihnachten in Oberndorf",
+    "track_number": "1",
+    "year": "1818",
+    "copyright": "Public Domain (Original); © 2024 Example Music Publishing (Arrangement)",
+    "tags": [
+      "christmas",
+      "acoustic",
+      "quiet",
+      "bilingual"
+    ],
+    "credits": [
+      { "role": "composer", "name": "Franz Xaver Gruber" },
+      { "role": "lyricist", "name": "Joseph Mohr", "language": "de" },
+      { "role": "translator", "name": "John Freeman Young", "language": "en" },
+      { "role": "arranger", "name": "Jane Doe" },
+      { "role": "publisher", "name": "Example Music Publishing GmbH" },
+      { "role": "copyright_owner", "name": "Example Music Publishing GmbH" },
+      { "role": "encoder", "name": "Schlagerlobpreis" }
+    ],
+    "references": [
+      { "source": "Evangelisches Gesangbuch", "value": "EG 465" },
+      { "source": "Liederbuch A", "value": "123" }
+    ],
+    "legal_refs": [
+      { "scheme": "CCLI", "value": "1234567" },
+      { "scheme": "ISWC", "value": "T-123.456.789-0" },
+      { "scheme": "ISRC", "value": "DE-XX1-24-00001" },
+      { "scheme": "GEMA", "value": "1234567-001" }
+    ],
+    "external_refs": [
+      { "source": "songbeamer_import", "value": "old-id-42" }
+    ],
+    "links": [
+      { "type": "audiofile", "label": "Rehearsal Mix (MP3)", "uri": "media/silent_night_mix.mp3" },
+      { "type": "videofile", "label": "Promo video", "uri": "media/silent_night_mix.mp3" },
+      { "type": "youtube", "label": "Live Reference", "uri": "https://www.youtube.com/watch?v=example" },
+      { "type": "spotify", "label": "Original Track", "uri": "https://open.spotify.com/track/example" },
+      { "type": "soundcloud", "label": "Original Track", "uri": "https://soundcloud.com/artistnickname/example" },
+      { "type": "applemusic", "label": "Original Track", "uri": "https://apple.com/<album-slug>/<album-id>?i=<song-id>" },
+      { "type": "deezer", "label": "Original Track", "uri": "https://deezer.com/<ID>" },
+      { "type": "amazonmusic", "label": "Original Track", "uri": "https://music.amazon.com/tracks/B086Q41M9C" },
+      { "type": "dmx", "label": "Light Cue", "uri": "Warm blue, slow fade in" },
+      { "type": "musicsheet", "label": "Lead Sheet PDF", "uri": "media/silent_night_leadsheet.pdf" },
+      { "type": "background", "label": "Winter Night Loop", "uri": "media/winter_bg.mp4" },
+      { "type": "internet", "label": "Authors homepage", "uri": "https://www.example.com/" },
+      { "type": "internet", "label": "Sharing terms", "uri": "https://www.example.com/usage/" },
+      { "type": "image", "label": "CD cover", "uri": "images/holy_night.png" }
+    ]
+  },
+
+  "musical": {
+    "bpm": "68",
+    "time_signature": "6/8",
+    "duration": "3:15",
+    "original_key": "Bb",
+    "last_played_key": "C",
+    "capo": "2",
+    "feel": "Slow, swaying ballad, start a cappella",
+    "vocal_range": "F3 - D5",
+    "default_arrangement": [
+      "v1",
+      "v2",
+      "v3"
+    ]
+  },
+
+  "default_language": "de",
+  "languages": {
+    "de": {
+      "title": "Stille Nacht, heilige Nacht",
+      "subtitle": "Weihnachtslied aus Oberndorf",
+      "alt_titles": [
+        "Stille Nacht"
+      ],
+      "notes": "Strophe 1 nur Gesang und Akustikgitarre, ab Strophe 2 setzt das Pad leise ein.",
+      "sections": [
+        {
+          "id": "v1",
+          "type": "verse",
+          "label": "Verse 1",
+          "chordpro": "[C]Stille Nacht, heilige Nacht!\n[G]Alles schläft, [C]einsam wacht\n[F]nur das traute hoch[C]heilige Paar.\n[F]Holder Knabe im [C]lockigen Haar,\n[G]schlaf in himmlischer [C]Ruh!"
+        },
+        {
+          "id": "v2",
+          "type": "verse",
+          "label": "Verse 2",
+          "chordpro": "[C]Stille Nacht, heilige Nacht!\n[G]Hirten erst [C]kundgemacht..."
+        },
+        {
+          "id": "v3",
+          "type": "verse",
+          "label": "Verse 3",
+          "chordpro": "[C]Stille Nacht, heilige Nacht!\n[G]Gottes Sohn, [C]o wie lacht..."
+        }
+      ]
+    },
+    "en": {
+      "title": "Silent Night, Holy Night",
+      "subtitle": "English Version",
+      "alt_titles": [
+        "Silent Night"
+      ],
+      "notes": "Second line can be shown as bilingual subtitle on the projector.",
+      "sections": [
+        {
+          "id": "v1",
+          "type": "verse",
+          "label": "Verse 1",
+          "chordpro": "[C]Silent night, holy night!\n[G]All is calm, [C]all is bright\n[F]Round yon Virgin, [C]Mother and Child.\n[F]Holy Infant so [C]tender and mild,\n[G]Sleep in heavenly [C]peace!"
+        },
+        {
+          "id": "v2",
+          "type": "verse",
+          "label": "Verse 2",
+          "chordpro": "[C]Silent night, holy night!\n[G]Shepherds quake [C]at the sight..."
+        },
+        {
+          "id": "v3",
+          "type": "verse",
+          "label": "Verse 3",
+          "chordpro": "[C]Silent night, holy night!\n[G]Son of God, [C]love's pure light..."
+        }
+      ]
+    }
+  },
+
+  "custom_fields": {
+    "keyboard_style": "Slow Italian Waltz",
+    "keyboard_sound": "Nylon String Guitar #2",
+    "registration_bank": "Bank 3 / Slot 2",
+    "guitar_fx": "Chorus + Slapback Delay",
+    "dance_style": "Slow Waltz",
+    "mpm": "30"
+  },
+
+  "technical": {
+    "created_at": "2026-12-20T19:00:00Z",
+    "updated_at": "2026-12-20T19:20:00Z"
+  }
+}

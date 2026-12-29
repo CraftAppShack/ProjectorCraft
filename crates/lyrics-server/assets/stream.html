@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProjectorCraft — Stream Overlay</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: #10141c; color: #ffffff;
+  }
+  body.transparent { background: transparent !important; }
+  .wrap {
+    position: fixed; left: 0; right: 0; bottom: 5vh;
+    display: flex; flex-direction: column; align-items: center; padding: 0 4vw;
+    pointer-events: none; transition: opacity .22s ease;
+  }
+  .wrap.hidden { opacity: 0; }
+  .lower-third {
+    max-width: 1280px; text-align: center;
+    padding: .7rem 1.4rem; border-radius: 10px;
+    background: rgba(12, 16, 24, 0.58);
+  }
+  body.transparent .lower-third {
+    background: rgba(12, 16, 24, 0.35);
+    backdrop-filter: blur(4px);
+  }
+  .line {
+    margin: .14em 0; font-size: clamp(1.4rem, 3.2vw, 2.5rem); font-weight: 700; line-height: 1.28;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.85), 0 0 2px rgba(0,0,0,0.95);
+  }
+  .meta {
+    margin-top: .35rem; font-size: .85rem; opacity: .82;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.9);
+  }
+</style>
+</head>
+<body>
+  <div id="wrap" class="wrap hidden">
+    <div class="lower-third">
+      <div id="linesBox"></div>
+      <div id="metaBox" class="meta"></div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  if (params.get('transparent') === '1' || params.get('transparent') === 'true') {
+    document.body.classList.add('transparent');
+  }
+
+  const wrap = document.getElementById('wrap');
+  const linesBox = document.getElementById('linesBox');
+  const metaBox = document.getElementById('metaBox');
+
+  function render(state) {
+    linesBox.innerHTML = '';
+    const lines = (!state.blackout && !state.clear_text && Array.isArray(state.lines)) ? state.lines.slice(0, 4) : [];
+    const hasOverlay = !state.blackout && state.stage_overlay;
+
+    if (!lines.length && !hasOverlay) {
+      wrap.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+
+    if (lines.length) {
+      for (const line of lines) {
+        const div = document.createElement('div');
+        div.className = 'line';
+        div.textContent = line;
+        linesBox.appendChild(div);
+      }
+      metaBox.textContent = state.copyright || '';
+    } else if (hasOverlay) {
+      const ov = state.stage_overlay;
+      const div = document.createElement('div');
+      div.className = 'line';
+      if (ov.kind === 'info_text') div.textContent = ov.text || '';
+      else if (ov.kind === 'bible_verse') div.textContent = ov.text || '';
+      else if (ov.kind === 'clock') div.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      else if (ov.kind === 'countdown') div.textContent = ov.label || ov.target_iso || '';
+      linesBox.appendChild(div);
+      metaBox.textContent = ov.kind === 'bible_verse' ? (ov.reference || '') : '';
+    }
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/stream`);
+    ws.onmessage = (ev) => {
+      try { render(JSON.parse(ev.data)); } catch (_) {}
+    };
+    ws.onclose = () => setTimeout(connect, 1500);
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Personal local scratch notes (contains local paths / draft TODOs)
+notes.txt
+
+# Local runtime state, secrets, and user stores (never commit)
+settings.json
+users.json
+.env
+.env.*
+*.key
+*.pem
+
+# Editor & IDE directories
+.vscode/
+.idea/
+.zed/
+*.swp
+*.swo
+*~
+
+# Operating system metadata
+.DS_Store
+._*
+Thumbs.db
+desktop.ini

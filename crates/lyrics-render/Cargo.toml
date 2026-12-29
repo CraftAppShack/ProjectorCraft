@@ -1,0 +1,9 @@
+[package]
+name = "lyrics-render"
+version = "0.1.0"
+edition = "2024"
+description = "Rendering primitives for ProjectorCraft stage and projection displays"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
