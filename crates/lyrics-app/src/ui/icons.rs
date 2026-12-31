@@ -35,8 +35,22 @@ pub(crate) fn icon_image(name: &str, size: f32, tint: egui::Color32) -> egui::Im
         "wand-sparkles" => include_bytes!("../../../../assets/icons/wand-sparkles.svg"),
         "plus" => include_bytes!("../../../../assets/icons/plus.svg"),
         "square-pen" => include_bytes!("../../../../assets/icons/square-pen.svg"),
+        "square-text-align-top-center" => {
+            include_bytes!("../../../../assets/icons/square-text-align-top-center.svg")
+        }
+        "square-text-align-middle-center" => {
+            include_bytes!("../../../../assets/icons/square-text-align-middle-center.svg")
+        }
+        "square-text-align-bottom-center" => {
+            include_bytes!("../../../../assets/icons/square-text-align-bottom-center.svg")
+        }
+        "square-text-align-none" => {
+            include_bytes!("../../../../assets/icons/square-text-align-none.svg")
+        }
         "import" => include_bytes!("../../../../assets/icons/import.svg"),
         "export" => include_bytes!("../../../../assets/icons/export.svg"),
+        "eye" => include_bytes!("../../../../assets/icons/eye.svg"),
+        "eye-off" => include_bytes!("../../../../assets/icons/eye-off.svg"),
         "trash" => include_bytes!("../../../../assets/icons/trash.svg"),
         "lock" => include_bytes!("../../../../assets/icons/lock.svg"),
         "lock-open" => include_bytes!("../../../../assets/icons/lock-open.svg"),

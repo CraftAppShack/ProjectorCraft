@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,6 +85,8 @@ pub(crate) struct ServerSharedState {
     pub(crate) active_sessions: Arc<Mutex<HashMap<String, ActiveWsSession>>>,
     pub(crate) chat_state: Arc<Mutex<ChatState>>,
     pub(crate) chat_events_tx: broadcast::Sender<ChatBroadcastEvent>,
+    pub(crate) projector_close_tx: broadcast::Sender<()>,
+    pub(crate) library_root: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl ServerSharedState {

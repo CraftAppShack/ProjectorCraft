@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration, Local, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, SecondsFormat, TimeZone, Timelike, Utc};
+use lyrics_core::module::{ClockWallTime, parse_target_clock_time};
 
 /// Returns the current UTC timestamp rounded to whole seconds in ISO 8601 Zulu format
 /// (`YYYY-MM-DDTHH:MM:SSZ`, without fractional seconds) for clean file storage.
@@ -10,6 +11,43 @@ pub(crate) fn utc_now_rfc3339_secs() -> String {
 /// (`YYYY-MM-DDTHH:MM:SSZ`, without fractional seconds).
 pub(crate) fn utc_rfc3339_secs(dt: DateTime<Utc>) -> String {
     round_to_whole_seconds(dt).to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Returns the current local date & wall-clock time of the presentation machine.
+pub(crate) fn local_clock_wall_time() -> ClockWallTime {
+    let now = Local::now();
+    ClockWallTime {
+        year: now.year(),
+        month: now.month(),
+        day: now.day(),
+        hour: now.hour(),
+        minute: now.minute(),
+        second: now.second(),
+    }
+}
+
+/// Resolves a local target wall-clock string (`HH:MM` or `HH:MM:SS`) against today's local date
+/// on the presentation machine, returning `(target_utc, remaining_seconds)` (where `remaining_seconds <= 0`
+/// means the target time has already passed).
+pub(crate) fn resolve_target_time_today(target_time: &str) -> Option<(DateTime<Utc>, i64)> {
+    let (h, m, s) = parse_target_clock_time(target_time)?;
+    let local_now = Local::now();
+    let naive_target = local_now.date_naive().and_hms_opt(h, m, s)?;
+    let local_target = Local
+        .from_local_datetime(&naive_target)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&naive_target).latest())?;
+    let target_utc = local_target.with_timezone(&Utc);
+    let remaining_secs = (target_utc - Utc::now()).num_seconds();
+    Some((target_utc, remaining_secs))
+}
+
+/// Returns whole remaining seconds until an RFC3339 `target_iso` timestamp (clamped at `0` once expired).
+pub(crate) fn remaining_seconds_until_iso(target_iso: &str, now: DateTime<Utc>) -> i64 {
+    let Ok(target) = DateTime::parse_from_rfc3339(target_iso) else {
+        return 0;
+    };
+    (target.with_timezone(&Utc) - now).num_seconds().max(0)
 }
 
 /// Formats an ISO 8601 / RFC 3339 timestamp for display using the operating system's

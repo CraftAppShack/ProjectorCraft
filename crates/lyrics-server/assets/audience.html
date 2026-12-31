@@ -42,6 +42,14 @@
   }
   .lyrics { font-size: clamp(1.45rem, 4.5vw, 2.6rem); line-height: 1.5; font-weight: 500; }
   .lyrics p { margin: .35em 0; }
+  .schedule-table {
+    display: grid; grid-template-columns: auto minmax(0, 1fr);
+    gap: .55rem 1.25rem; text-align: left; font-size: clamp(1.05rem, 3.2vw, 1.55rem);
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.25rem;
+  }
+  .schedule-when { font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .content-heading { font-size: clamp(1.3rem, 3.8vw, 2rem); font-weight: 700; color: var(--accent); margin-bottom: .75rem; }
+  .freetext-body { white-space: pre-wrap; font-size: clamp(1.15rem, 3.4vw, 1.75rem); line-height: 1.5; }
   .overlay {
     margin-bottom: 1.5rem; padding: 1rem 1.4rem; border-radius: 12px;
     background: var(--card); border: 1px solid var(--border); max-width: 680px; width: 100%;
@@ -116,16 +124,26 @@
         div.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         overlayEl.appendChild(div);
       } else if (overlay.kind === 'countdown') {
-        if (overlay.label) {
-          const lbl = document.createElement('div');
-          lbl.className = 'overlay-label';
-          lbl.textContent = overlay.label;
-          overlayEl.appendChild(lbl);
+        const rawLabel = String(overlay.label || '');
+        const hasPlaceholder = /(\{[^}]+\}|\[[^\]]+\])/.test(rawLabel);
+        if (hasPlaceholder) {
+          const formatted = formatCountdown(overlay.target_iso);
+          const div = document.createElement('div');
+          div.className = 'overlay-big';
+          div.textContent = rawLabel.replace(/(\{[^}]+\}|\[[^\]]+\])/g, formatted);
+          overlayEl.appendChild(div);
+        } else {
+          if (rawLabel) {
+            const lbl = document.createElement('div');
+            lbl.className = 'overlay-label';
+            lbl.textContent = rawLabel;
+            overlayEl.appendChild(lbl);
+          }
+          const div = document.createElement('div');
+          div.className = 'overlay-big';
+          div.textContent = formatCountdown(overlay.target_iso);
+          overlayEl.appendChild(div);
         }
-        const div = document.createElement('div');
-        div.className = 'overlay-big';
-        div.textContent = formatCountdown(overlay.target_iso);
-        overlayEl.appendChild(div);
       } else if (overlay.kind === 'info_text') {
         const div = document.createElement('div');
         div.className = 'overlay-text';
@@ -158,7 +176,45 @@
     renderOverlay(state.stage_overlay);
 
     lyricsEl.innerHTML = '';
-    if (!state.blackout && !state.clear_text && Array.isArray(state.lines)) {
+    const content = (!state.blackout && !state.clear_text) ? state.active_content : null;
+    if (content && content.content_type === 'schedule') {
+      const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+      const heading = (cfg.heading || content.label || '').trim();
+      if (heading) {
+        const h = document.createElement('div');
+        h.className = 'content-heading';
+        h.textContent = heading;
+        lyricsEl.appendChild(h);
+      }
+      const grid = document.createElement('div');
+      grid.className = 'schedule-table';
+      for (const row of (Array.isArray(cfg.rows) ? cfg.rows : [])) {
+        const when = String(row.when || '').trim();
+        const text = String(row.text || '').trim();
+        if (!when && !text) continue;
+        const wEl = document.createElement('div');
+        wEl.className = 'schedule-when';
+        wEl.textContent = when;
+        const tEl = document.createElement('div');
+        tEl.textContent = text;
+        grid.appendChild(wEl);
+        grid.appendChild(tEl);
+      }
+      lyricsEl.appendChild(grid);
+    } else if (content && content.content_type === 'freetext') {
+      const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+      const heading = (cfg.heading || content.label || '').trim();
+      if (heading) {
+        const h = document.createElement('div');
+        h.className = 'content-heading';
+        h.textContent = heading;
+        lyricsEl.appendChild(h);
+      }
+      const body = document.createElement('div');
+      body.className = 'freetext-body';
+      body.textContent = String(cfg.body || '');
+      lyricsEl.appendChild(body);
+    } else if (!state.blackout && !state.clear_text && Array.isArray(state.lines)) {
       for (const line of state.lines) {
         const p = document.createElement('p');
         p.textContent = line;

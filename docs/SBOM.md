@@ -15,11 +15,12 @@ This document is the **single source of truth** for all external components (Rus
 | chrono | 0.4.46 | Rust Crate | MIT OR Apache-2.0 | [github.com/chronotope/chrono](https://github.com/chronotope/chrono) | Timestamps, RFC 3339 formatting, and stage clocks |
 | directories | 6.0.0 | Rust Crate | MIT OR Apache-2.0 | [github.com/soc/directories-rs](https://github.com/soc/directories-rs) | Cross-platform standard configuration directories |
 | eframe | 0.38.1 | Rust Crate | MIT OR Apache-2.0 | [github.com/emilk/egui](https://github.com/emilk/egui) | Native cross-platform desktop UI framework (`egui`) |
-| egui_extras | 0.38.1 | Rust Crate | MIT OR Apache-2.0 | [github.com/emilk/egui](https://github.com/emilk/egui) | SVG image loaders and extra UI helpers for `egui` |
+| egui_extras | 0.38.1 | Rust Crate | MIT OR Apache-2.0 | [github.com/emilk/egui](https://github.com/emilk/egui) | SVG and raster image loaders and extra UI helpers for `egui` |
 | fluent-templates | 0.13.3 | Rust Crate | MIT OR Apache-2.0 | [github.com/XAMPPRocky/fluent-templates](https://github.com/XAMPPRocky/fluent-templates) | Project Fluent internationalization (i18n) |
 | fontdb | 0.23.0 | Rust Crate | MIT | [github.com/RazrFalcon/fontdb](https://github.com/RazrFalcon/fontdb) | Local system font discovery and fallback resolution |
 | hmac | 0.12.1 | Rust Crate | MIT OR Apache-2.0 | [github.com/RustCrypto/MACs](https://github.com/RustCrypto/MACs) | HMAC-SHA256 signing for technical session cookies |
 | hostname | 0.4.2 | Rust Crate | MIT | [github.com/djc/hostname](https://github.com/djc/hostname) | Offline OS hostname detection for LAN client URLs and QR codes |
+| image | 0.25.10 | Rust Crate | MIT OR Apache-2.0 | [github.com/image-rs/image](https://github.com/image-rs/image) | PNG, JPEG, and WebP decoding for group template backgrounds on native Beamer and previews |
 | keyring | 3.6.3 | Rust Crate | MIT OR Apache-2.0 | [github.com/hwchen/keyring-rs](https://github.com/hwchen/keyring-rs) | OS keyring integration (Windows Credential Manager, macOS Keychain, Linux Secret Service) |
 | local-ip-address | 0.6.15 | Rust Crate | MIT | [github.com/LeoBorai/local-ip-address](https://github.com/LeoBorai/local-ip-address) | Offline enumeration of local LAN IPv4/IPv6 network interfaces |
 | lofty | 0.26.0 | Rust Crate | MIT OR Apache-2.0 | [github.com/Serial-ATA/lofty-rs](https://github.com/Serial-ATA/lofty-rs) | Audio/media tag reading (ID3v2, Vorbis, Opus, MP4/M4A, WAV, FLAC, AAC, AIFF, APE, WavPack) for metadata import |

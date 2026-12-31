@@ -54,7 +54,10 @@ pub const BUILTIN_EXPORT_PDF_ID: &str = "builtin.export.pdf";
 pub const BUILTIN_ADDON_INFOBOX_ID: &str = "builtin.addon.infobox";
 pub const BUILTIN_ADDON_CLOCK_ID: &str = "builtin.addon.clock";
 pub const BUILTIN_ADDON_TEAM_CHAT_ID: &str = "builtin.addon.team_chat";
+pub const BUILTIN_CONTENT_IMAGE_ID: &str = "builtin.content.image";
 pub const BUILTIN_CONTENT_MEDIA_ID: &str = "builtin.content.media";
+pub const BUILTIN_CONTENT_SCHEDULE_ID: &str = "builtin.content.schedule";
+pub const BUILTIN_CONTENT_FREETEXT_ID: &str = "builtin.content.freetext";
 pub const BUILTIN_DATASOURCE_BIBLE_ID: &str = "builtin.datasource.bible";
 pub const BUILTIN_TRIGGER_WEBHOOK_ID: &str = "builtin.trigger.webhook";
 pub const BUILTIN_EDITOR_DUMMY_LYRICS_ID: &str = "builtin.editor.dummy_lyrics";
@@ -99,7 +102,10 @@ pub fn register_builtin_plugins(registry: &mut PluginRegistry) {
     registry.register_display_addon(Arc::new(InfoBoxAddonPlugin::new()));
     registry.register_display_addon(Arc::new(ClockAddonPlugin::new()));
     registry.register_display_addon(Arc::new(TeamChatAddonPlugin::new()));
+    registry.register_content(Arc::new(ImageContentPlugin::new()));
     registry.register_content(Arc::new(MediaContentPlugin::new()));
+    registry.register_content(Arc::new(ScheduleContentPlugin::new()));
+    registry.register_content(Arc::new(FreeTextContentPlugin::new()));
     registry.register_data_source(Arc::new(BibleDataSourcePlugin::new()));
     registry.register_trigger(Arc::new(WebhookTriggerPlugin::new()));
     registry.register_editor(Arc::new(DummyLyricsEditorPlugin::new()));
@@ -1852,7 +1858,88 @@ impl DisplayAddonPlugin for TeamChatAddonPlugin {
     }
 }
 
-/// Built-in Media content plugin (Video, Audio, Image).
+/// Built-in Image content plugin (full-screen still images without transport controls).
+/// Defaults to Beamer + Stream, excluding Audience smartphones to save LAN bandwidth.
+pub struct ImageContentPlugin {
+    manifest: PluginManifest,
+}
+
+impl ImageContentPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_CONTENT_IMAGE_ID),
+                name: "Image".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description:
+                    "Display full-screen images (.png, .jpg, .jpeg, .webp) with cover/contain scaling (defaults to Beamer and Stream, not Audience)."
+                        .to_owned(),
+                kind: PluginKind::Content,
+                default_enabled: true,
+                default_targets: vec![DisplayTarget::Beamer, DisplayTarget::Stream],
+                supported_targets: vec![
+                    DisplayTarget::Beamer,
+                    DisplayTarget::Stream,
+                    DisplayTarget::Audience,
+                ],
+                file_extensions: vec![
+                    "png".to_owned(),
+                    "jpg".to_owned(),
+                    "jpeg".to_owned(),
+                    "webp".to_owned(),
+                ],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for ImageContentPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for ImageContentPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ContentPlugin for ImageContentPlugin {
+    fn validate_item(&self, config_json: &Value) -> Result<ContentDescriptor, PluginError> {
+        let uri = config_json
+            .get("uri")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|uri| !uri.is_empty())
+            .ok_or_else(|| PluginError::InvalidConfig("image content requires 'uri'".to_owned()))?
+            .to_owned();
+        let label = config_json
+            .get("label")
+            .or_else(|| config_json.get("caption"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(&uri)
+            .to_owned();
+
+        Ok(ContentDescriptor {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            plugin_id: self.manifest.id.clone(),
+            content_type: "image".to_owned(),
+            label,
+            uri: Some(uri),
+            metadata: config_json.clone(),
+            targets: self.manifest.default_targets.clone(),
+        })
+    }
+}
+
+/// Built-in Audio / Video content plugin with optional start/stop timecodes, loop, and volume.
 /// Defaults to Beamer + Stream, intentionally excluding Audience smartphones to save bandwidth.
 pub struct MediaContentPlugin {
     manifest: PluginManifest,
@@ -1864,11 +1951,11 @@ impl MediaContentPlugin {
             manifest: PluginManifest {
                 schema_version: CURRENT_SCHEMA_VERSION,
                 id: PluginId::new(BUILTIN_CONTENT_MEDIA_ID),
-                name: "Media (Video / Audio / Image)".to_owned(),
+                name: "Audio / Video".to_owned(),
                 version: BUILTIN_VERSION.to_owned(),
                 author: BUILTIN_AUTHOR.to_owned(),
                 description:
-                    "Show video, audio, or image elements in a setlist (defaults to Beamer and Stream, not Audience)."
+                    "Play audio or video clips (.mp4, .webm, .mov, .mp3, .wav, .ogg, .flac, .m4a) with optional start/stop times, loop, and volume."
                         .to_owned(),
                 kind: PluginKind::Content,
                 default_enabled: true,
@@ -1881,10 +1968,12 @@ impl MediaContentPlugin {
                 file_extensions: vec![
                     "mp4".to_owned(),
                     "webm".to_owned(),
+                    "mov".to_owned(),
                     "mp3".to_owned(),
                     "wav".to_owned(),
-                    "png".to_owned(),
-                    "jpg".to_owned(),
+                    "ogg".to_owned(),
+                    "flac".to_owned(),
+                    "m4a".to_owned(),
                 ],
                 builtin: true,
                 sbom: Vec::new(),
@@ -1933,6 +2022,147 @@ impl ContentPlugin for MediaContentPlugin {
             content_type,
             label,
             uri: Some(uri),
+            metadata: config_json.clone(),
+            targets: self.manifest.default_targets.clone(),
+        })
+    }
+}
+
+/// Built-in Announcements / Schedule content plugin (two-column date/time + free-text table).
+pub struct ScheduleContentPlugin {
+    manifest: PluginManifest,
+}
+
+impl ScheduleContentPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_CONTENT_SCHEDULE_ID),
+                name: "Announcements / Schedule".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description:
+                    "Display a two-column schedule or announcement table with date/time and free-text entries."
+                        .to_owned(),
+                kind: PluginKind::Content,
+                default_enabled: true,
+                default_targets: vec![
+                    DisplayTarget::Beamer,
+                    DisplayTarget::Stream,
+                    DisplayTarget::Audience,
+                ],
+                supported_targets: DisplayTarget::OUTPUT_TARGETS.to_vec(),
+                file_extensions: Vec::new(),
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for ScheduleContentPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for ScheduleContentPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ContentPlugin for ScheduleContentPlugin {
+    fn validate_item(&self, config_json: &Value) -> Result<ContentDescriptor, PluginError> {
+        let label = config_json
+            .get("heading")
+            .or_else(|| config_json.get("label"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Announcements / Schedule")
+            .to_owned();
+        if let Some(rows) = config_json.get("rows") {
+            if !rows.is_array() {
+                return Err(PluginError::InvalidConfig(
+                    "'rows' must be an array of { when, text } objects".to_owned(),
+                ));
+            }
+        }
+        Ok(ContentDescriptor {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            plugin_id: self.manifest.id.clone(),
+            content_type: "schedule".to_owned(),
+            label,
+            uri: None,
+            metadata: config_json.clone(),
+            targets: self.manifest.default_targets.clone(),
+        })
+    }
+}
+
+/// Built-in Free Text content plugin (standalone arbitrary multi-line text slide).
+pub struct FreeTextContentPlugin {
+    manifest: PluginManifest,
+}
+
+impl FreeTextContentPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_CONTENT_FREETEXT_ID),
+                name: "Free Text".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description:
+                    "Display standalone multi-line free text slides (e.g. welcome notes, readings, or notices)."
+                        .to_owned(),
+                kind: PluginKind::Content,
+                default_enabled: true,
+                default_targets: vec![
+                    DisplayTarget::Beamer,
+                    DisplayTarget::Stream,
+                    DisplayTarget::Audience,
+                ],
+                supported_targets: DisplayTarget::OUTPUT_TARGETS.to_vec(),
+                file_extensions: Vec::new(),
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for FreeTextContentPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for FreeTextContentPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ContentPlugin for FreeTextContentPlugin {
+    fn validate_item(&self, config_json: &Value) -> Result<ContentDescriptor, PluginError> {
+        let label = config_json
+            .get("heading")
+            .or_else(|| config_json.get("label"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Free Text")
+            .to_owned();
+        Ok(ContentDescriptor {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            plugin_id: self.manifest.id.clone(),
+            content_type: "freetext".to_owned(),
+            label,
+            uri: None,
             metadata: config_json.clone(),
             targets: self.manifest.default_targets.clone(),
         })

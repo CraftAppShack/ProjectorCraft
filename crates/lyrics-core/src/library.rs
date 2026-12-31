@@ -118,6 +118,7 @@ pub fn create_library(
     fs::create_dir_all(library_root.join("songs"))?;
     fs::create_dir_all(library_root.join("modules"))?;
     fs::create_dir_all(library_root.join("setlists"))?;
+    fs::create_dir_all(library_root.join("media"))?;
     fs::create_dir_all(library_root.join("meta"))?;
 
     let metadata = LibraryMetadata::new(trimmed_name.to_owned(), timestamp);
@@ -314,7 +315,9 @@ fn collect_summaries(directory: &Path, summaries: &mut Vec<SongSummary>) {
         if file_type.is_dir() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !matches!(name.as_ref(), "meta" | "modules" | "setlists") && !name.starts_with('.') {
+            if !matches!(name.as_ref(), "meta" | "modules" | "setlists" | "media")
+                && !name.starts_with('.')
+            {
                 collect_summaries(&path, summaries);
             }
         } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "json") {
@@ -590,7 +593,9 @@ mod tests {
 
         assert_eq!(root, parent.join("Gemeinde Liederbuch"));
         assert!(root.join("songs").is_dir());
+        assert!(root.join("modules").is_dir());
         assert!(root.join("setlists").is_dir());
+        assert!(root.join("media").is_dir());
         assert!(root.join("meta/library.json").is_file());
         assert!(root.join("meta/categories.json").is_file());
         assert!(root.join("meta/genres.json").is_file());

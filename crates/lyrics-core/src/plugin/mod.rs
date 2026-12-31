@@ -5,7 +5,9 @@ pub mod types;
 
 pub use builtins::{
     BUILTIN_ADDON_CLOCK_ID, BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID,
-    BUILTIN_CONTENT_MEDIA_ID, BUILTIN_DATASOURCE_BIBLE_ID, BUILTIN_EDITOR_DUMMY_LYRICS_ID,
+    BUILTIN_CONTENT_FREETEXT_ID, BUILTIN_CONTENT_IMAGE_ID, BUILTIN_CONTENT_MEDIA_ID,
+    BUILTIN_CONTENT_SCHEDULE_ID,
+    BUILTIN_DATASOURCE_BIBLE_ID, BUILTIN_EDITOR_DUMMY_LYRICS_ID,
     BUILTIN_EXPORT_AI_LYRICS_ID, BUILTIN_EXPORT_CHORDPRO_ID,
     BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_EXPORT_MUSICXML_ID,
     BUILTIN_EXPORT_OPENLYRICS_ID, BUILTIN_EXPORT_OPENSONG_ID, BUILTIN_EXPORT_PDF_ID,
@@ -22,12 +24,13 @@ pub use builtins::{
     AiLyricsExportPlugin, AiLyricsImportPlugin, AudioTagsImportPlugin, BibleDataSourcePlugin,
     ChordProExportPlugin,
     ChordsOverLyricsExportPlugin, ChordsOverLyricsImportPlugin, ClockAddonPlugin,
-    DummyLyricsEditorPlugin, FadeTransitionPlugin, GuitarProImportPlugin, InfoBoxAddonPlugin,
-    KaraokeMidiImportPlugin, LilyPondImportPlugin, LrcImportPlugin, LyricsFileImportPlugin,
-    MediaContentPlugin, MusicXmlExportPlugin, MusicXmlImportPlugin, OnSongImportPlugin,
-    OpenLpImportPlugin, OpenLyricsExportPlugin, OpenLyricsImportPlugin, OpenSongExportPlugin,
-    OpenSongImportPlugin, PdfExportPlugin, PowerPraiseImportPlugin, PptxImportPlugin,
-    ProPresenterImportPlugin, QueleaImportPlugin, RtfImportPlugin, SongBeamerExportPlugin,
+    DummyLyricsEditorPlugin, FadeTransitionPlugin, FreeTextContentPlugin, GuitarProImportPlugin,
+    ImageContentPlugin, InfoBoxAddonPlugin, KaraokeMidiImportPlugin, LilyPondImportPlugin, LrcImportPlugin,
+    LyricsFileImportPlugin, MediaContentPlugin, MusicXmlExportPlugin, MusicXmlImportPlugin,
+    OnSongImportPlugin, OpenLpImportPlugin, OpenLyricsExportPlugin, OpenLyricsImportPlugin,
+    OpenSongExportPlugin, OpenSongImportPlugin, PdfExportPlugin, PowerPraiseImportPlugin,
+    PptxImportPlugin, ProPresenterImportPlugin, QueleaImportPlugin, RtfImportPlugin,
+    ScheduleContentPlugin, SongBeamerExportPlugin,
     SongBeamerImportPlugin, SongSelectChordProImportPlugin, SongbookProExportPlugin,
     SongbookProImportPlugin, SubtitlesImportPlugin, TeamChatAddonPlugin, UltraStarImportPlugin,
     WebhookTriggerPlugin, register_builtin_plugins,
@@ -158,10 +161,44 @@ mod tests {
         assert_eq!(registry.enabled_addons_for(DisplayTarget::Stream).len(), 1);
         assert!(registry.enabled_addons_for(DisplayTarget::Audience).is_empty());
 
-        // Content plugin defaults: media -> [Beamer, Stream], NOT Audience.
-        assert_eq!(registry.enabled_content_for(DisplayTarget::Beamer).len(), 1);
-        assert_eq!(registry.enabled_content_for(DisplayTarget::Stream).len(), 1);
-        assert!(registry.enabled_content_for(DisplayTarget::Audience).is_empty());
+        // Content plugin defaults: image & media (AV) -> [Beamer, Stream] (not Audience);
+        // schedule & freetext -> [Beamer, Stream, Audience].
+        assert_eq!(registry.enabled_content_for(DisplayTarget::Beamer).len(), 4);
+        assert_eq!(registry.enabled_content_for(DisplayTarget::Stream).len(), 4);
+        let audience_content = registry.enabled_content_for(DisplayTarget::Audience);
+        assert_eq!(audience_content.len(), 2);
+        assert!(audience_content.iter().all(|p| {
+            !matches!(
+                p.manifest().id.as_str(),
+                BUILTIN_CONTENT_MEDIA_ID | BUILTIN_CONTENT_IMAGE_ID
+            )
+        }));
+
+        let image_desc = ImageContentPlugin::new()
+            .validate_item(&json!({
+                "uri": "media/banner.png",
+                "fit": "contain",
+                "caption": "Welcome Banner"
+            }))
+            .expect("image plugin should validate");
+        assert_eq!(image_desc.content_type, "image");
+        assert_eq!(image_desc.uri.as_deref(), Some("media/banner.png"));
+
+        let schedule_desc = ScheduleContentPlugin::new()
+            .validate_item(&json!({
+                "heading": "Termine",
+                "rows": [{ "when": "So, 10:00", "text": "Gottesdienst" }]
+            }))
+            .expect("schedule plugin should validate");
+        assert_eq!(schedule_desc.content_type, "schedule");
+
+        let freetext_desc = FreeTextContentPlugin::new()
+            .validate_item(&json!({
+                "heading": "Willkommen",
+                "body": "Herzlich willkommen!"
+            }))
+            .expect("freetext plugin should validate");
+        assert_eq!(freetext_desc.content_type, "freetext");
 
         // Editor & Transition & Trigger/DataSource defaults.
         assert_eq!(registry.enabled_editor_plugins().len(), 1);

@@ -28,6 +28,7 @@ use crate::beamer_process::BeamerSyncResult;
 use crate::i18n::I18n;
 use crate::settings::PresentationStyle;
 use crate::theme::RibbonMode;
+use crate::time_format::{local_clock_wall_time, remaining_seconds_until_iso};
 
 use icons::icon_image;
 
@@ -55,19 +56,21 @@ pub(crate) fn draw(app: &mut ProjectorCraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             app.draw_status_bar(ui);
         });
-    egui::Panel::left("song_sidebar")
-        .resizable(true)
-        .default_size(245.0)
-        .min_size(180.0)
-        .show(ui, |ui| {
-            egui::Frame::new()
-                .fill(app.theme.sidebar_fill)
-                .stroke(egui::Stroke::new(1.0, app.theme.border))
-                .inner_margin(12.0)
-                .show(ui, |ui| {
-                    app.draw_sidebar(ui);
-                });
-        });
+    if app.active_mode != RibbonMode::Modules {
+        egui::Panel::left("song_sidebar")
+            .resizable(true)
+            .default_size(245.0)
+            .min_size(180.0)
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(app.theme.sidebar_fill)
+                    .stroke(egui::Stroke::new(1.0, app.theme.border))
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        app.draw_sidebar(ui);
+                    });
+            });
+    }
     if app.properties_visible && app.active_mode == RibbonMode::Songs {
         egui::Panel::right("song_properties")
             .resizable(true)
@@ -123,6 +126,7 @@ pub(crate) fn draw(app: &mut ProjectorCraftApp, ui: &mut egui::Ui) {
             });
     });
     draw_song_delete_confirmation(app, ui.ctx());
+    draw_session_delete_confirmation(app, ui.ctx());
     draw_ai_format_confirmation(app, ui.ctx());
     draw_pptx_first_slide_modal(app, ui.ctx());
     draw_audio_tag_import_modal(app, ui.ctx());
@@ -157,13 +161,17 @@ fn draw_native_dialog_modal_guard(app: &ProjectorCraftApp, ctx: &egui::Context) 
 
 fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Context) {
     let viewport_id = beamer_viewport_id();
+    let library_root = app.settings.last_library_path.clone();
+    let live_for_projector = app.live_state_for_server();
 
     if !app.beamer_window_open {
         let _ = app.beamer_process.sync(
             false,
-            &app.live_state.to_beamer_payload(),
+            &live_for_projector,
+            &live_for_projector.to_beamer_payload(),
             &app.audience_presentation_style(),
             "",
+            library_root.as_deref(),
         );
         if let Ok(mut state) = app.beamer_state.lock() {
             if state.open {
@@ -176,14 +184,18 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
         return;
     }
 
-    let payload = app.live_state.to_beamer_payload();
+    let payload = live_for_projector.to_beamer_payload();
     let style = app.audience_presentation_style();
     let hint_text = app.i18n.t("live-beamer-window-hint");
 
-    match app
-        .beamer_process
-        .sync(true, &payload, &style, &hint_text)
-    {
+    match app.beamer_process.sync(
+        true,
+        &live_for_projector,
+        &payload,
+        &style,
+        &hint_text,
+        library_root.as_deref(),
+    ) {
         BeamerSyncResult::RunningDetached => return,
         BeamerSyncResult::ClosedByUser | BeamerSyncResult::Closed => {
             app.beamer_window_open = false;
@@ -202,13 +214,18 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
             state.closed_by_user = false;
             state.fullscreen = false;
         } else {
-            if !state.open || state.payload != payload || state.style != style {
+            if !state.open
+                || state.payload != payload
+                || state.style != style
+                || state.library_root != library_root
+            {
                 needs_repaint = true;
             }
             state.open = true;
             state.payload = payload;
             state.style = style;
             state.hint_text = hint_text;
+            state.library_root = library_root;
         }
     }
 
@@ -233,17 +250,179 @@ fn draw_audience_beamer_viewport(app: &mut ProjectorCraftApp, ctx: &egui::Contex
     });
 }
 
+/// Paints a background image using CSS `background-size: cover; background-position: center;`
+/// cropping plus an optional dark scrim overlay for text legibility.
+pub(crate) fn paint_cover_background_image(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    image_path: &std::path::Path,
+    scrim_opacity: f32,
+    rounding: f32,
+) {
+    if !image_path.is_file() || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let uri = format!("file://{}", image_path.to_string_lossy());
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = ui.ctx().try_load_texture(
+        &uri,
+        egui::TextureOptions::LINEAR,
+        egui::load::SizeHint::Size {
+            width: rect.width().ceil().max(1.0) as u32,
+            height: rect.height().ceil().max(1.0) as u32,
+            maintain_aspect_ratio: true,
+        },
+    ) {
+        let tex_size = texture.size;
+        let uv = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+            let rect_aspect = rect.width() / rect.height();
+            let tex_aspect = tex_size.x / tex_size.y;
+            if tex_aspect > rect_aspect {
+                let visible_u = (rect_aspect / tex_aspect).clamp(0.0, 1.0);
+                let margin = (1.0 - visible_u) * 0.5;
+                egui::Rect::from_min_max(egui::pos2(margin, 0.0), egui::pos2(1.0 - margin, 1.0))
+            } else {
+                let visible_v = (tex_aspect / rect_aspect).clamp(0.0, 1.0);
+                let margin = (1.0 - visible_v) * 0.5;
+                egui::Rect::from_min_max(egui::pos2(0.0, margin), egui::pos2(1.0, 1.0 - margin))
+            }
+        } else {
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
+        };
+        let painter = ui.painter_at(rect);
+        painter.add(
+            egui::epaint::RectShape::filled(rect, rounding, egui::Color32::WHITE)
+                .with_texture(texture.id, uv),
+        );
+        let alpha = (scrim_opacity.clamp(0.0, 0.85) * 255.0).round() as u8;
+        if alpha > 0 {
+            painter.rect_filled(rect, rounding, egui::Color32::from_black_alpha(alpha));
+        }
+    } else {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Paints an image centered inside `rect` preserving aspect ratio (`object-fit: contain`).
+pub(crate) fn paint_contained_image(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    image_path: &std::path::Path,
+    rounding: f32,
+) {
+    if !image_path.is_file() || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let uri = format!("file://{}", image_path.to_string_lossy());
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = ui.ctx().try_load_texture(
+        &uri,
+        egui::TextureOptions::LINEAR,
+        egui::load::SizeHint::Size {
+            width: rect.width().ceil().max(1.0) as u32,
+            height: rect.height().ceil().max(1.0) as u32,
+            maintain_aspect_ratio: true,
+        },
+    ) {
+        let tex_size = texture.size;
+        let dest = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+            let scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y);
+            let target_size = egui::vec2(tex_size.x * scale, tex_size.y * scale);
+            egui::Rect::from_center_size(rect.center(), target_size)
+        } else {
+            rect
+        };
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let painter = ui.painter_at(rect);
+        painter.add(
+            egui::epaint::RectShape::filled(dest, rounding, egui::Color32::WHITE)
+                .with_texture(texture.id, uv),
+        );
+    } else {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Paints a single centered text string with an optional multi-pass outline stroke.
+pub(crate) fn paint_outlined_text_centered(
+    ui: &egui::Ui,
+    center: egui::Pos2,
+    text: &str,
+    font_id: egui::FontId,
+    fg: egui::Color32,
+    outline: Option<(egui::Color32, f32)>,
+) {
+    let painter = ui.painter();
+    let main_galley = painter.layout_no_wrap(text.to_owned(), font_id.clone(), fg);
+    let top_left = center - main_galley.size() * 0.5;
+    if let Some((outline_color, width)) = outline {
+        if width > 0.0 {
+            let stroke_galley = painter.layout_no_wrap(text.to_owned(), font_id, outline_color);
+            let steps: usize = if width >= 3.0 { 12 } else { 8 };
+            for step in 0..steps {
+                let angle = (step as f32) * std::f32::consts::TAU / (steps as f32);
+                let offset = egui::vec2(angle.cos() * width, angle.sin() * width);
+                painter.galley(top_left + offset, stroke_galley.clone(), outline_color);
+            }
+        }
+    }
+    painter.galley(top_left, main_galley, fg);
+}
+
+fn draw_outlined_beamer_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    fg: egui::Color32,
+    outline: Option<(egui::Color32, f32)>,
+    align: egui::Align,
+) {
+    let wrap_width = ui.available_width().max(60.0);
+    let font_id = egui::FontId::proportional(font_size);
+
+    let build_job = |color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font_id.clone(), color, wrap_width);
+        job.halign = align;
+        job
+    };
+
+    let main_galley = ui.painter().layout_job(build_job(fg));
+    let galley_size = main_galley.size();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(galley_size.x.min(wrap_width), galley_size.y),
+        egui::Sense::hover(),
+    );
+    let origin = match align {
+        egui::Align::Center => egui::pos2(rect.center().x, rect.top()),
+        egui::Align::RIGHT => egui::pos2(rect.right(), rect.top()),
+        egui::Align::LEFT => rect.left_top(),
+    };
+
+    if let Some((outline_color, width)) = outline {
+        if width > 0.0 {
+            let stroke_galley = ui.painter().layout_job(build_job(outline_color));
+            let steps: usize = if width >= 3.0 { 12 } else { 8 };
+            for step in 0..steps {
+                let angle = (step as f32) * std::f32::consts::TAU / (steps as f32);
+                let offset = egui::vec2(angle.cos() * width, angle.sin() * width);
+                ui.painter()
+                    .galley(origin + offset, stroke_galley.clone(), outline_color);
+            }
+        }
+    }
+    ui.painter().galley(origin, main_galley, fg);
+}
+
 pub(crate) fn render_beamer_viewport_contents(
     ui: &mut egui::Ui,
     shared: &Arc<Mutex<BeamerViewportState>>,
 ) {
     let ctx = ui.ctx().clone();
-    let (payload, style, mut is_fullscreen, hint_text) = match shared.lock() {
+    let (payload, style, mut is_fullscreen, hint_text, library_root) = match shared.lock() {
         Ok(state) => (
             state.payload.clone(),
             state.style.clone(),
             state.fullscreen,
             state.hint_text.clone(),
+            state.library_root.clone(),
         ),
         Err(_) => return,
     };
@@ -270,18 +449,75 @@ pub(crate) fn render_beamer_viewport_contents(
         toggle_fullscreen = true;
     }
 
+    let group_bg = (!payload.blackout)
+        .then_some(payload.background.as_ref())
+        .flatten();
     let bg = if payload.blackout {
         egui::Color32::BLACK
+    } else if let Some(rgb) = group_bg.and_then(|b| b.background_color) {
+        PresentationStyle::color32(rgb)
     } else {
         PresentationStyle::color32(style.background)
     };
-    let fg = PresentationStyle::color32(style.lyrics_color);
-    let highlight = PresentationStyle::color32(style.highlight_color);
+    let fg = group_bg
+        .and_then(|b| b.text_color)
+        .map(PresentationStyle::color32)
+        .unwrap_or_else(|| PresentationStyle::color32(style.lyrics_color));
+    let highlight = group_bg
+        .and_then(|b| b.highlight_color)
+        .map(PresentationStyle::color32)
+        .unwrap_or_else(|| PresentationStyle::color32(style.highlight_color));
+
+    let resolved_bg_image = group_bg
+        .and_then(|b| b.image_path.as_deref())
+        .and_then(|rel| {
+            library_root
+                .as_deref()
+                .and_then(|root| lyrics_core::media::resolve_library_media_path(root, rel))
+        });
+    let scrim_opacity = group_bg.map(|b| b.scrim_opacity).unwrap_or(0.0);
+    let text_outline = style.text_outline_enabled.then(|| {
+        (
+            PresentationStyle::color32(style.text_outline_color),
+            style.text_outline_width.clamp(0.5, 6.0),
+        )
+    });
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(bg).inner_margin(36.0))
         .show(ui, |ui| {
             let full_rect = ui.max_rect();
+            let panel_rect = ctx.content_rect();
+            let active_image_content = (!payload.blackout && !payload.clear_text)
+                .then_some(payload.active_content.as_ref())
+                .flatten()
+                .filter(|content| content.content_type == "image");
+
+            if let Some(img_content) = active_image_content {
+                let cfg = img_content
+                    .metadata
+                    .get("config")
+                    .unwrap_or(&img_content.metadata);
+                let fit = cfg
+                    .get("fit")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("cover");
+                let uri = img_content
+                    .uri
+                    .as_deref()
+                    .or_else(|| cfg.get("uri").and_then(serde_json::Value::as_str));
+                if let (Some(root), Some(rel)) = (library_root.as_deref(), uri) {
+                    if let Some(full) = lyrics_core::media::resolve_library_media_path(root, rel) {
+                        if fit.eq_ignore_ascii_case("contain") {
+                            paint_contained_image(ui, panel_rect, &full, 0.0);
+                        } else {
+                            paint_cover_background_image(ui, panel_rect, &full, 0.0, 0.0);
+                        }
+                    }
+                }
+            } else if let Some(img_path) = resolved_bg_image.as_deref() {
+                paint_cover_background_image(ui, panel_rect, img_path, scrim_opacity, 0.0);
+            }
             let canvas_response = ui.interact(
                 full_rect,
                 egui::Id::unique("beamer_canvas_interact"),
@@ -312,28 +548,27 @@ pub(crate) fn render_beamer_viewport_contents(
                     let bg_rgb = lyrics_core::module::parse_hex_rgb(bg_hex, [30, 41, 59]);
                     let display_text = if addon.payload.addon_type == "clock" {
                         ctx.request_repaint_after(std::time::Duration::from_millis(500));
-                        chrono::Local::now().format("%H:%M:%S").to_string()
+                        let template = addon.payload.text.as_deref().unwrap_or("");
+                        lyrics_core::module::format_clock_template(
+                            template,
+                            local_clock_wall_time(),
+                        )
                     } else if addon.payload.addon_type == "countdown" {
                         ctx.request_repaint_after(std::time::Duration::from_millis(500));
-                        let remaining = addon
+                        let remaining_secs = addon
                             .payload
                             .data
                             .get("target_iso")
                             .and_then(serde_json::Value::as_str)
-                            .map(|iso| format_countdown_remaining(iso, chrono::Utc::now()))
-                            .unwrap_or_else(|| "00:00".to_owned());
-                        let label = addon
+                            .map(|iso| remaining_seconds_until_iso(iso, chrono::Utc::now()))
+                            .unwrap_or(0);
+                        let template = addon
                             .payload
                             .text
                             .as_deref()
                             .or(addon.payload.title.as_deref())
-                            .map(str::trim)
-                            .unwrap_or_default();
-                        if label.is_empty() {
-                            remaining
-                        } else {
-                            format!("{label}  {remaining}")
-                        }
+                            .unwrap_or("");
+                        lyrics_core::module::format_countdown_template(template, remaining_secs)
                     } else {
                         addon
                             .payload
@@ -377,13 +612,12 @@ pub(crate) fn render_beamer_viewport_contents(
                                     ctx.request_repaint_after(std::time::Duration::from_millis(
                                         500,
                                     ));
-                                    let remaining =
-                                        format_countdown_remaining(target_iso, chrono::Utc::now());
-                                    if label.trim().is_empty() {
-                                        remaining
-                                    } else {
-                                        format!("{label}  {remaining}")
-                                    }
+                                    let remaining_secs =
+                                        remaining_seconds_until_iso(target_iso, chrono::Utc::now());
+                                    lyrics_core::module::format_countdown_template(
+                                        label,
+                                        remaining_secs,
+                                    )
                                 }
                                 StageOverlay::InfoText { text } => text.clone(),
                                 StageOverlay::BibleVerse { reference, text } => {
@@ -400,12 +634,29 @@ pub(crate) fn render_beamer_viewport_contents(
                         }
                     }
 
-                    for line in &payload.lines {
-                        ui.label(
-                            egui::RichText::new(line)
-                                .size(style.lyrics_font_size.max(32.0))
-                                .color(fg),
-                        );
+                    if let Some(content) = &payload.active_content {
+                        if !payload.clear_text {
+                            render_beamer_content_slide(
+                                ui,
+                                content,
+                                &style,
+                                fg,
+                                highlight,
+                                text_outline,
+                            );
+                        }
+                    } else {
+                        let line_size = style.lyrics_font_size.max(32.0);
+                        for line in &payload.lines {
+                            draw_outlined_beamer_label(
+                                ui,
+                                line,
+                                line_size,
+                                fg,
+                                text_outline,
+                                egui::Align::Center,
+                            );
+                        }
                     }
                 });
             }
@@ -434,6 +685,158 @@ pub(crate) fn render_beamer_viewport_contents(
             state.fullscreen = is_fullscreen;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(is_fullscreen));
+    }
+}
+
+fn render_beamer_content_slide(
+    ui: &mut egui::Ui,
+    content: &lyrics_core::plugin::ContentDescriptor,
+    style: &PresentationStyle,
+    default_fg: egui::Color32,
+    highlight: egui::Color32,
+    text_outline: Option<(egui::Color32, f32)>,
+) {
+    let config = content
+        .metadata
+        .get("config")
+        .unwrap_or(&content.metadata);
+    let fg = content
+        .metadata
+        .get("style")
+        .and_then(|s| s.get("text_color"))
+        .and_then(serde_json::Value::as_str)
+        .map(|hex| {
+            let rgb = lyrics_core::module::parse_hex_rgb(
+                hex,
+                [default_fg.r(), default_fg.g(), default_fg.b()],
+            );
+            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+        })
+        .unwrap_or(default_fg);
+
+    let base_size = style.lyrics_font_size.max(28.0);
+    let heading = config
+        .get("heading")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| content.label.trim());
+
+    match content.content_type.as_str() {
+        "image" => {
+            // Image itself is already rendered full-screen onto panel_rect; show optional caption.
+            let caption = config
+                .get("caption")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !caption.is_empty() {
+                ui.add_space(ui.available_height() * 0.62);
+                draw_outlined_beamer_label(
+                    ui,
+                    caption,
+                    (base_size * 0.95).max(26.0),
+                    fg,
+                    text_outline,
+                    egui::Align::Center,
+                );
+            }
+        }
+        "schedule" => {
+            if !heading.is_empty() {
+                draw_outlined_beamer_label(
+                    ui,
+                    heading,
+                    (base_size * 1.15).max(34.0),
+                    highlight,
+                    text_outline,
+                    egui::Align::Center,
+                );
+                ui.add_space(22.0);
+            }
+            if let Some(rows) = config.get("rows").and_then(serde_json::Value::as_array) {
+                egui::Grid::new("beamer_schedule_grid")
+                    .num_columns(2)
+                    .spacing([36.0, 14.0])
+                    .show(ui, |ui| {
+                        for row in rows {
+                            let when = row
+                                .get("when")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            let text = row
+                                .get("text")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .trim();
+                            if when.is_empty() && text.is_empty() {
+                                continue;
+                            }
+                            draw_outlined_beamer_label(
+                                ui,
+                                when,
+                                base_size * 0.92,
+                                highlight,
+                                text_outline,
+                                egui::Align::LEFT,
+                            );
+                            draw_outlined_beamer_label(
+                                ui,
+                                text,
+                                base_size * 0.92,
+                                fg,
+                                text_outline,
+                                egui::Align::LEFT,
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+        "freetext" => {
+            if !heading.is_empty() {
+                draw_outlined_beamer_label(
+                    ui,
+                    heading,
+                    (base_size * 1.15).max(34.0),
+                    highlight,
+                    text_outline,
+                    egui::Align::Center,
+                );
+                ui.add_space(18.0);
+            }
+            let body = config
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            for line in body.lines() {
+                if line.trim().is_empty() {
+                    ui.add_space(base_size * 0.5);
+                } else {
+                    draw_outlined_beamer_label(
+                        ui,
+                        line,
+                        base_size,
+                        fg,
+                        text_outline,
+                        egui::Align::Center,
+                    );
+                }
+            }
+        }
+        _ => {
+            if !heading.is_empty() {
+                draw_outlined_beamer_label(
+                    ui,
+                    heading,
+                    base_size,
+                    fg,
+                    text_outline,
+                    egui::Align::Center,
+                );
+            }
+        }
     }
 }
 
@@ -568,6 +971,42 @@ fn draw_song_delete_confirmation(app: &mut ProjectorCraftApp, ctx: &egui::Contex
     } else if modal.inner.inner.1 || modal.should_close() {
         app.pending_song_delete = false;
         app.status_message = app.i18n.t("status-song-delete-cancelled");
+    }
+}
+
+fn draw_session_delete_confirmation(app: &mut ProjectorCraftApp, ctx: &egui::Context) {
+    let Some(session_id) = app.pending_session_delete.clone() else {
+        return;
+    };
+    let session_name = app
+        .sessions
+        .iter()
+        .find(|s| s.session.id == session_id)
+        .map(|s| s.session.name.clone())
+        .unwrap_or_default();
+
+    let title = app.i18n.t("dialog-delete-session-title");
+    let body = app
+        .i18n
+        .t_one("dialog-delete-session-body", "name", &session_name);
+    let yes_label = app.i18n.t("common-yes");
+    let no_label = app.i18n.t("common-no");
+
+    let modal =
+        egui::Modal::new(egui::Id::unique("delete_session_confirmation")).show(ctx, |ui| {
+            ui.heading(&title);
+            ui.label(&body);
+            ui.horizontal(|ui| {
+                let yes = ui.button(&yes_label).clicked();
+                let no = ui.button(&no_label).clicked();
+                (yes, no)
+            })
+        });
+
+    if modal.inner.inner.0 {
+        app.delete_session_by_id(&session_id);
+    } else if modal.inner.inner.1 || modal.should_close() {
+        app.pending_session_delete = None;
     }
 }
 
@@ -1002,6 +1441,7 @@ fn draw_category_manager_contents(
 
 /// Formats the remaining duration until `target_iso` (RFC3339) as `MM:SS` or `H:MM:SS`,
 /// clamping cleanly to `00:00` once the countdown has expired.
+#[cfg(test)]
 fn format_countdown_remaining(target_iso: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     let Ok(target) = chrono::DateTime::parse_from_rfc3339(target_iso) else {
         return target_iso.to_owned();
@@ -1130,6 +1570,7 @@ mod tests {
             payload: live.to_beamer_payload(),
             style: PresentationStyle::default(),
             hint_text: String::new(),
+            library_root: None,
         }));
 
         let mut output = ctx.run_ui(

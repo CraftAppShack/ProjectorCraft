@@ -33,13 +33,48 @@ impl DisplayRole {
     }
 }
 
-/// Optional visual styling transmitted to the local/network Beamer (`/projector`) surface.
+fn default_outline_color() -> [u8; 3] {
+    [0, 0, 0]
+}
+
+fn default_outline_width() -> f32 {
+    2.0
+}
+
+/// Optional visual styling transmitted to the local/network Beamer (`/projector`) and `/stream` surfaces.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProjectorStylePayload {
     pub background: [u8; 3],
     pub lyrics_color: [u8; 3],
     pub highlight_color: [u8; 3],
     pub lyrics_font_size: f32,
+    #[serde(default)]
+    pub text_outline_enabled: bool,
+    #[serde(default = "default_outline_color")]
+    pub text_outline_color: [u8; 3],
+    #[serde(default = "default_outline_width")]
+    pub text_outline_width: f32,
+}
+
+/// Optional inherited or group-defined background transmitted exclusively to the native Beamer
+/// and network `/projector` displays (never to `/audience`, `/stream`, `/musician`, or `/prompter`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ProjectorBackground {
+    /// Portable library-relative image path inside `<library>/media/`, e.g. `"media/worship.jpg"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
+    /// Optional solid background RGB color override / fallback while image loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_color: Option<[u8; 3]>,
+    /// Darkening scrim alpha (`0.0..=0.85`) rendered over `image_path` to guarantee text legibility.
+    #[serde(default)]
+    pub scrim_opacity: f32,
+    /// Optional lyrics/text RGB color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[u8; 3]>,
+    /// Optional heading/highlight RGB color override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +137,12 @@ pub struct LiveState {
     /// Optional visual style configured for the Beamer / `/projector` output.
     #[serde(default)]
     pub beamer_style: Option<ProjectorStylePayload>,
+    /// Optional visual style configured for the `/stream` (OBS) output.
+    #[serde(default)]
+    pub stream_style: Option<ProjectorStylePayload>,
+    /// Optional group-inherited or item-specific background for Beamer / `/projector`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projector_background: Option<ProjectorBackground>,
 }
 
 impl Default for LiveState {
@@ -125,6 +166,8 @@ impl Default for LiveState {
             active_content: None,
             active_transition: None,
             beamer_style: None,
+            stream_style: None,
+            projector_background: None,
         }
     }
 }
@@ -149,6 +192,8 @@ pub struct AudiencePayload {
     pub active_transition: Option<TransitionSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation_style: Option<ProjectorStylePayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<ProjectorBackground>,
 }
 
 /// Filtered payload for `/musician`.
@@ -172,6 +217,8 @@ pub struct MusicianPayload {
     pub active_addons: Vec<RoutedAddon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_transition: Option<TransitionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_style: Option<ProjectorStylePayload>,
 }
 
 /// Filtered payload for `/prompter`.
@@ -191,6 +238,8 @@ pub struct PrompterPayload {
     pub active_addons: Vec<RoutedAddon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_transition: Option<TransitionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_style: Option<ProjectorStylePayload>,
 }
 
 /// Compact payload for `/stream` (OBS / vMix lower-third overlay, capped to 4 lines).
@@ -211,6 +260,8 @@ pub struct StreamPayload {
     pub active_content: Option<ContentDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_transition: Option<TransitionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_style: Option<ProjectorStylePayload>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -287,6 +338,11 @@ impl LiveState {
             } else {
                 None
             },
+            background: if target == DisplayTarget::Beamer && !self.blackout {
+                self.projector_background.clone()
+            } else {
+                None
+            },
         }
     }
 
@@ -317,6 +373,10 @@ impl LiveState {
             copyright: self.copyright.clone(),
             active_addons: self.addons_for(DisplayTarget::Musician),
             active_transition: self.active_transition.clone(),
+            presentation_style: self
+                .stream_style
+                .clone()
+                .or_else(|| self.beamer_style.clone()),
         }
     }
 
@@ -337,6 +397,10 @@ impl LiveState {
             prompter_message: self.prompter_message.clone(),
             active_addons: self.addons_for(DisplayTarget::Teleprompter),
             active_transition: self.active_transition.clone(),
+            presentation_style: self
+                .stream_style
+                .clone()
+                .or_else(|| self.beamer_style.clone()),
         }
     }
 
@@ -384,6 +448,10 @@ impl LiveState {
                 self.content_for(DisplayTarget::Stream)
             },
             active_transition: self.active_transition.clone(),
+            presentation_style: self
+                .stream_style
+                .clone()
+                .or_else(|| self.beamer_style.clone()),
         }
     }
 
@@ -824,6 +892,8 @@ mod tests {
             active_content: None,
             active_transition: None,
             beamer_style: None,
+            stream_style: None,
+            projector_background: None,
         }
     }
 
@@ -1101,6 +1171,9 @@ mod tests {
                 lyrics_color: [250, 250, 250],
                 highlight_color: [100, 180, 255],
                 lyrics_font_size: 42.0,
+                text_outline_enabled: true,
+                text_outline_color: [0, 0, 0],
+                text_outline_width: 2.5,
             }),
             ..LiveState::default()
         };
@@ -1114,7 +1187,35 @@ mod tests {
         // Audience smartphone payload keeps presentation_style omitted so phones use their own theme.
         let audience = state.to_audience_payload();
         assert!(audience.presentation_style.is_none());
+        assert!(audience.background.is_none());
         assert_eq!(DisplayRole::from_query("projector"), Some(DisplayRole::Projector));
         assert_eq!(DisplayRole::from_query("beamer"), Some(DisplayRole::Projector));
+    }
+
+    #[test]
+    fn projector_background_routes_only_to_beamer_and_hides_on_blackout() {
+        let mut state = LiveState {
+            title: "Worship Song".to_owned(),
+            lines: vec!["Sing aloud".to_owned()],
+            projector_background: Some(ProjectorBackground {
+                image_path: Some("media/worship-bg.jpg".to_owned()),
+                background_color: Some([18, 28, 52]),
+                scrim_opacity: 0.45,
+                text_color: Some([255, 255, 255]),
+                highlight_color: Some([120, 200, 255]),
+            }),
+            ..LiveState::default()
+        };
+
+        let beamer = state.to_beamer_payload();
+        assert_eq!(beamer.background, state.projector_background);
+
+        // Audience smartphones never receive heavy background images.
+        let audience = state.to_audience_payload();
+        assert!(audience.background.is_none());
+
+        // Blackout suppresses background completely even on Beamer.
+        state.blackout = true;
+        assert!(state.to_beamer_payload().background.is_none());
     }
 }

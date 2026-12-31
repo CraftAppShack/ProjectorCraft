@@ -2041,6 +2041,77 @@ impl ProjectorCraftApp {
                     )
                     .changed();
                 ui.end_row();
+
+                ui.vertical(|ui| {
+                    ui.set_min_width(260.0);
+                    ui.label(i18n.t("settings-theming-text-outline"));
+                    ui.label(
+                        egui::RichText::new(i18n.t("settings-theming-text-outline-hint"))
+                            .small()
+                            .color(theme.text_muted),
+                    );
+                });
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .checkbox(
+                                &mut style.text_outline_enabled,
+                                i18n.t("settings-theming-text-outline-enable"),
+                            )
+                            .changed();
+                        if style.text_outline_enabled {
+                            ui.add_space(6.0);
+                            changed |= ui
+                                .color_edit_button_srgb(&mut style.text_outline_color)
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut style.text_outline_width, 1.0..=6.0)
+                                        .step_by(0.5)
+                                        .suffix(" px"),
+                                )
+                                .changed();
+                        }
+                    });
+                    // Split-contrast mini preview (light + dark halves) so outline legibility is immediately visible
+                    if style.text_outline_enabled {
+                        ui.add_space(4.0);
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(170.0, 28.0),
+                            egui::Sense::hover(),
+                        );
+                        let mid_x = rect.center().x;
+                        let left_rect = egui::Rect::from_min_max(
+                            rect.min,
+                            egui::pos2(mid_x, rect.max.y),
+                        );
+                        let right_rect = egui::Rect::from_min_max(
+                            egui::pos2(mid_x, rect.min.y),
+                            rect.max,
+                        );
+                        ui.painter()
+                            .rect_filled(left_rect, 4.0, egui::Color32::from_rgb(245, 247, 250));
+                        ui.painter()
+                            .rect_filled(right_rect, 4.0, egui::Color32::from_rgb(18, 22, 30));
+                        ui.painter().rect_stroke(
+                            rect,
+                            4.0,
+                            egui::Stroke::new(1.0, theme.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let fg = PresentationStyle::color32(style.lyrics_color);
+                        let outline = PresentationStyle::color32(style.text_outline_color);
+                        super::paint_outlined_text_centered(
+                            ui,
+                            rect.center(),
+                            "Abc · 123",
+                            egui::FontId::proportional(16.0),
+                            fg,
+                            Some((outline, style.text_outline_width)),
+                        );
+                    }
+                });
+                ui.end_row();
             });
 
         changed

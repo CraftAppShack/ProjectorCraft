@@ -10,6 +10,7 @@
     --fg: #f3f6fb;
     --highlight: #64a3e7;
     --lyrics-size: clamp(2.1rem, 4.6vw, 4.2rem);
+    --outline-stroke: 0px transparent;
     --transition-ms: 300ms;
     --transition-ease: ease-in-out;
   }
@@ -23,12 +24,26 @@
   }
   body.idle { cursor: none; }
   body.blackout { background: #000000 !important; color: #000000 !important; }
-  body.blackout .stage, body.blackout .addons-top, body.blackout .addons-bottom, body.blackout footer {
+  body.blackout .bg-layer, body.blackout .bg-scrim, body.blackout .stage, body.blackout .addons-top, body.blackout .addons-bottom, body.blackout footer {
     opacity: 0 !important; pointer-events: none;
   }
 
+  .bg-layer {
+    position: fixed; inset: 0; z-index: 0;
+    background-size: cover; background-position: center; background-repeat: no-repeat;
+    opacity: 0; transition: opacity 280ms ease;
+    pointer-events: none;
+  }
+  .bg-layer.visible { opacity: 1; }
+  .bg-scrim {
+    position: fixed; inset: 0; z-index: 1;
+    background: rgba(0, 0, 0, 0);
+    transition: background 240ms ease;
+    pointer-events: none;
+  }
+
   .screen {
-    position: relative; width: 100vw; height: 100vh; height: 100dvh;
+    position: relative; z-index: 2; width: 100vw; height: 100vh; height: 100dvh;
     display: flex; flex-direction: column; justify-content: space-between;
     padding: 3.5vh 5vw;
   }
@@ -76,9 +91,43 @@
   .lyrics {
     font-size: var(--lyrics-size); line-height: 1.38; font-weight: 600;
     letter-spacing: .005em; text-shadow: 0 2px 14px rgba(0, 0, 0, .35);
+    paint-order: stroke fill;
+    -webkit-text-stroke: var(--outline-stroke);
     max-width: 100%;
   }
   .lyrics p { margin: .26em 0; }
+  .content-heading {
+    font-size: clamp(2rem, 4.8vw, 4.2rem); font-weight: 800; color: var(--highlight);
+    margin: 0 0 1.4rem 0;
+    paint-order: stroke fill;
+    -webkit-text-stroke: var(--outline-stroke);
+  }
+  .media-stage-img {
+    position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
+    z-index: 1; pointer-events: none;
+  }
+  .media-stage-video {
+    position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
+    object-fit: contain; background: #000; z-index: 1;
+  }
+  .media-caption {
+    position: fixed; left: 5vw; right: 5vw; bottom: 5vh; z-index: 3;
+    text-align: center; font-size: clamp(1.35rem, 2.8vw, 2.4rem); font-weight: 700;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, .75);
+    paint-order: stroke fill;
+    -webkit-text-stroke: var(--outline-stroke);
+  }
+  .schedule-table {
+    display: grid; grid-template-columns: auto minmax(0, 1fr);
+    gap: .85rem 2.4rem; text-align: left; margin: 0 auto; max-width: 1180px;
+    font-size: clamp(1.5rem, 3.4vw, 3rem); line-height: 1.35;
+  }
+  .schedule-when { font-weight: 700; color: var(--highlight); white-space: nowrap; }
+  .schedule-text { font-weight: 500; }
+  .freetext-body {
+    font-size: var(--lyrics-size); line-height: 1.42; font-weight: 500;
+    white-space: pre-wrap; max-width: 1200px; margin: 0 auto;
+  }
 
   /* Declarative slide transitions */
   .tx-fade { animation: pc-fade var(--transition-ms) var(--transition-ease); }
@@ -116,6 +165,8 @@
 </style>
 </head>
 <body>
+  <div class="bg-layer" id="bgLayer"></div>
+  <div class="bg-scrim" id="bgScrim"></div>
   <div class="screen" id="screen">
     <div class="addons-top" id="addonsTop"></div>
     <main class="stage" id="stage">
@@ -134,6 +185,14 @@
 
 <script>
 (() => {
+  const isLocal = new URLSearchParams(location.search).get('local') === '1';
+  if (isLocal) {
+    document.title = 'ProjectorCraft — Beamer';
+  }
+  let closingRequested = false;
+
+  const bgLayerEl = document.getElementById('bgLayer');
+  const bgScrimEl = document.getElementById('bgScrim');
   const addonsTopEl = document.getElementById('addonsTop');
   const addonsBottomEl = document.getElementById('addonsBottom');
   const overlayEl = document.getElementById('overlayBox');
@@ -196,33 +255,170 @@
     return fallback;
   }
 
-  function applyPresentationStyle(style) {
+  let currentBgUrl = '';
+
+  function mediaUrlFromPath(relPath) {
+    if (!relPath || typeof relPath !== 'string') return '';
+    const cleaned = relPath.trim().replace(/^media[\\/]/i, '');
+    if (!cleaned || cleaned.includes('/') || cleaned.includes('\\') || cleaned.includes('..')) {
+      return '';
+    }
+    return `/media/${encodeURIComponent(cleaned)}`;
+  }
+
+  function applyPresentationStyle(style, background) {
     const root = document.documentElement.style;
-    if (!style) return;
-    root.setProperty('--bg', rgbCss(style.background, '#0f131a'));
-    root.setProperty('--fg', rgbCss(style.lyrics_color, '#f3f6fb'));
-    root.setProperty('--highlight', rgbCss(style.highlight_color, '#64a3e7'));
-    if (typeof style.lyrics_font_size === 'number' && style.lyrics_font_size >= 16) {
+    const baseBg = (style && style.background) || null;
+    const baseFg = (style && style.lyrics_color) || null;
+    const baseHi = (style && style.highlight_color) || null;
+
+    const effBg = (background && background.background_color) || baseBg;
+    const effFg = (background && background.text_color) || baseFg;
+    const effHi = (background && background.highlight_color) || baseHi;
+
+    root.setProperty('--bg', rgbCss(effBg, '#0f131a'));
+    root.setProperty('--fg', rgbCss(effFg, '#f3f6fb'));
+    root.setProperty('--highlight', rgbCss(effHi, '#64a3e7'));
+
+    if (style && typeof style.lyrics_font_size === 'number' && style.lyrics_font_size >= 16) {
       const scaledVw = (style.lyrics_font_size / 8.5).toFixed(2);
       const minRem = Math.max(1.5, style.lyrics_font_size / 20).toFixed(2);
       const maxRem = Math.max(2.6, style.lyrics_font_size / 9.5).toFixed(2);
       root.setProperty('--lyrics-size', `clamp(${minRem}rem, ${scaledVw}vw, ${maxRem}rem)`);
     }
+    if (style && style.text_outline_enabled && typeof style.text_outline_width === 'number' && style.text_outline_width > 0) {
+      const w = Math.min(12, Math.max(1, style.text_outline_width * 2)).toFixed(1);
+      const col = rgbCss(style.text_outline_color, '#000000');
+      root.setProperty('--outline-stroke', `${w}px ${col}`);
+    } else {
+      root.setProperty('--outline-stroke', '0px transparent');
+    }
+
+    const nextBgUrl = background ? mediaUrlFromPath(background.image_path) : '';
+    if (nextBgUrl !== currentBgUrl) {
+      currentBgUrl = nextBgUrl;
+      if (nextBgUrl) {
+        bgLayerEl.style.backgroundImage = `url("${nextBgUrl}")`;
+        bgLayerEl.classList.add('visible');
+      } else {
+        bgLayerEl.classList.remove('visible');
+        bgLayerEl.style.backgroundImage = '';
+      }
+    }
+    const scrimAlpha = nextBgUrl && background && typeof background.scrim_opacity === 'number'
+      ? Math.max(0, Math.min(0.85, background.scrim_opacity))
+      : 0;
+    bgScrimEl.style.background = `rgba(0, 0, 0, ${scrimAlpha.toFixed(3)})`;
   }
 
-  function formatCountdown(targetIso) {
+  function remainingSeconds(targetIso) {
     const target = Date.parse(targetIso);
-    if (Number.isNaN(target)) return targetIso || '00:00';
-    const diffSec = Math.max(0, Math.floor((target - Date.now()) / 1000));
-    const h = Math.floor(diffSec / 3600);
-    const m = Math.floor((diffSec % 3600) / 60);
-    const s = diffSec % 60;
+    if (Number.isNaN(target)) return 0;
+    return Math.max(0, Math.floor((target - Date.now()) / 1000));
+  }
+
+  function formatAutoRemaining(totalSec) {
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
     const pad = n => String(n).padStart(2, '0');
     return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
   }
 
+  function formatCountdown(targetIso) {
+    return formatAutoRemaining(remainingSeconds(targetIso));
+  }
+
   function formatClock() {
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function replacePlaceholders(template, evalSpec) {
+    let replaced = false;
+    const out = String(template || '').replace(/(\{[^}]+\}|\[[^\]]+\])/g, (full) => {
+      const inner = full.slice(1, -1).trim();
+      const val = evalSpec(inner);
+      if (val !== null) {
+        replaced = true;
+        return val;
+      }
+      return full;
+    });
+    return { out, replaced };
+  }
+
+  function formatClockTemplate(template) {
+    const d = new Date();
+    const pad = (n, w = 2) => String(n).padStart(w, '0');
+    const h24 = d.getHours();
+    const h12 = (h24 % 12) || 12;
+    const ampm = h24 < 12 ? 'AM' : 'PM';
+    const { out, replaced } = replacePlaceholders(template, (spec) => {
+      if (!spec) return null;
+      if (/^time$/i.test(spec)) return `${pad(h24)}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      if (/^date$/i.test(spec)) return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${pad(d.getFullYear(), 4)}`;
+      if (!/^[yMdHhmsaA:.\-\/\s,]+$/.test(spec)) return null;
+      const hasAmPm = /[aA]/.test(spec);
+      let tokens = 0;
+      const res = spec.replace(/yyyy|yy|MM|dd|HH|hh|mm|ss|H|h|m|s|a|A/g, (t) => {
+        tokens++;
+        switch (t) {
+          case 'yyyy': return pad(d.getFullYear(), 4);
+          case 'yy': return pad(d.getFullYear() % 100);
+          case 'MM': return pad(d.getMonth() + 1);
+          case 'dd': return pad(d.getDate());
+          case 'HH': return pad(h24);
+          case 'hh': return pad(hasAmPm ? h12 : h24);
+          case 'H': return String(h24);
+          case 'h': return String(hasAmPm ? h12 : h24);
+          case 'mm': return pad(d.getMinutes());
+          case 'm': return String(d.getMinutes());
+          case 'ss': return pad(d.getSeconds());
+          case 's': return String(d.getSeconds());
+          case 'a': case 'A': return ampm;
+          default: return t;
+        }
+      });
+      return tokens > 0 ? res : null;
+    });
+    if (replaced) return out;
+    const trimmed = String(template || '').trim();
+    return trimmed ? `${trimmed}  ${formatClock()}` : formatClock();
+  }
+
+  function formatCountdownTemplate(template, targetIso) {
+    const total = remainingSeconds(targetIso);
+    const pad = n => String(n).padStart(2, '0');
+    const { out, replaced } = replacePlaceholders(template, (spec) => {
+      if (!spec) return null;
+      if (/^(?:time|remaining)$/i.test(spec)) return formatAutoRemaining(total);
+      if (!/^[HhMmSs:.\-\s,]+$/.test(spec)) return null;
+      const hasH = /[Hh]/.test(spec);
+      const hasM = /[Mm]/.test(spec);
+      const h = Math.floor(total / 3600);
+      const m = hasH ? Math.floor((total % 3600) / 60) : Math.floor(total / 60);
+      const s = (hasH || hasM) ? (total % 60) : total;
+      let tokens = 0;
+      const res = spec.replace(/HH|hh|mm|MM|ss|SS|H|h|m|M|s|S/g, (t) => {
+        tokens++;
+        switch (t) {
+          case 'HH': case 'hh': return pad(h);
+          case 'H': case 'h': return String(h);
+          case 'mm': case 'MM': return pad(m);
+          case 'm': case 'M': return String(m);
+          case 'ss': case 'SS': return pad(s);
+          case 's': case 'S': return String(s);
+          default: return t;
+        }
+      });
+      return tokens > 0 ? res : null;
+    });
+    if (replaced) return out;
+    const trimmed = String(template || '').trim();
+    const auto = formatAutoRemaining(total);
+    return trimmed ? `${trimmed}  ${auto}` : auto;
   }
 
   function renderAddons(addons) {
@@ -239,12 +435,11 @@
 
       if (addonType === 'clock') {
         needsClockTick = true;
-        text = formatClock();
+        text = formatClockTemplate(payload.text || '');
       } else if (addonType === 'countdown') {
         needsClockTick = true;
-        const remaining = formatCountdown(data.target_iso);
-        const label = (payload.text || payload.title || '').trim();
-        text = label ? `${label}  ${remaining}` : remaining;
+        const tpl = (payload.text || payload.title || '').trim();
+        text = formatCountdownTemplate(tpl, data.target_iso);
       } else {
         text = (payload.text || payload.title || '').trim();
       }
@@ -350,7 +545,7 @@
     clearInterval(tickTimer);
     tickTimer = null;
 
-    applyPresentationStyle(state.presentation_style);
+    applyPresentationStyle(state.presentation_style, state.blackout ? null : state.background);
     document.body.classList.toggle('blackout', Boolean(state.blackout));
     copyrightEl.textContent = (!state.blackout && state.copyright) ? state.copyright : '';
 
@@ -358,15 +553,112 @@
     const addonTick = renderAddons(addons);
     const overlayTick = !state.blackout && renderOverlay(state.stage_overlay, addons.length > 0);
 
-    const lines = (!state.blackout && !state.clear_text && Array.isArray(state.lines)) ? state.lines : [];
-    const sig = JSON.stringify(lines);
+    const content = (!state.blackout && !state.clear_text) ? state.active_content : null;
+    const lines = (!state.blackout && !state.clear_text && !content && Array.isArray(state.lines)) ? state.lines : [];
+    const sig = JSON.stringify({ content, lines });
     if (sig !== lastSlideSignature) {
       lastSlideSignature = sig;
       lyricsEl.innerHTML = '';
-      for (const line of lines) {
-        const p = document.createElement('p');
-        p.textContent = line;
-        lyricsEl.appendChild(p);
+      if (content && content.content_type === 'schedule') {
+        const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+        const heading = (cfg.heading || content.label || '').trim();
+        if (heading) {
+          const h = document.createElement('div');
+          h.className = 'content-heading';
+          h.textContent = heading;
+          lyricsEl.appendChild(h);
+        }
+        const grid = document.createElement('div');
+        grid.className = 'schedule-table';
+        for (const row of (Array.isArray(cfg.rows) ? cfg.rows : [])) {
+          const when = String(row.when || '').trim();
+          const text = String(row.text || '').trim();
+          if (!when && !text) continue;
+          const wEl = document.createElement('div');
+          wEl.className = 'schedule-when';
+          wEl.textContent = when;
+          const tEl = document.createElement('div');
+          tEl.className = 'schedule-text';
+          tEl.textContent = text;
+          grid.appendChild(wEl);
+          grid.appendChild(tEl);
+        }
+        lyricsEl.appendChild(grid);
+      } else if (content && content.content_type === 'freetext') {
+        const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+        const heading = (cfg.heading || content.label || '').trim();
+        if (heading) {
+          const h = document.createElement('div');
+          h.className = 'content-heading';
+          h.textContent = heading;
+          lyricsEl.appendChild(h);
+        }
+        const body = document.createElement('div');
+        body.className = 'freetext-body';
+        body.textContent = String(cfg.body || '');
+        lyricsEl.appendChild(body);
+      } else if (content && content.content_type === 'image') {
+        const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+        const url = mediaUrlFromPath(content.uri || cfg.uri);
+        if (url) {
+          const img = document.createElement('img');
+          img.className = 'media-stage-img';
+          img.src = url;
+          img.alt = content.label || '';
+          const fit = String(cfg.fit || 'cover').toLowerCase();
+          img.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
+          lyricsEl.appendChild(img);
+        }
+        const caption = String(cfg.caption || '').trim();
+        if (caption) {
+          const cap = document.createElement('div');
+          cap.className = 'media-caption';
+          cap.textContent = caption;
+          lyricsEl.appendChild(cap);
+        }
+      } else if (content && (content.content_type === 'video' || content.content_type === 'audio')) {
+        const cfg = (content.metadata && content.metadata.config) || content.metadata || {};
+        const url = mediaUrlFromPath(content.uri || cfg.uri);
+        if (url) {
+          const isVideo = content.content_type === 'video';
+          const mediaEl = document.createElement(isVideo ? 'video' : 'audio');
+          if (isVideo) mediaEl.className = 'media-stage-video';
+          mediaEl.src = url;
+          mediaEl.autoplay = true;
+          mediaEl.playsInline = true;
+          const startSecs = Number(cfg.start_secs) || 0;
+          const endSecs = (typeof cfg.end_secs === 'number' && cfg.end_secs > startSecs) ? cfg.end_secs : null;
+          const loopPlayback = Boolean(cfg.loop_playback);
+          const vol = (typeof cfg.volume === 'number') ? Math.max(0, Math.min(1, cfg.volume)) : 1;
+          mediaEl.muted = Boolean(cfg.muted);
+          mediaEl.volume = vol;
+          mediaEl.loop = loopPlayback && endSecs === null;
+          mediaEl.addEventListener('loadedmetadata', () => {
+            if (startSecs > 0 && Number.isFinite(mediaEl.duration) && startSecs < mediaEl.duration) {
+              mediaEl.currentTime = startSecs;
+            }
+            mediaEl.play().catch(() => {});
+          });
+          if (endSecs !== null) {
+            mediaEl.addEventListener('timeupdate', () => {
+              if (mediaEl.currentTime >= endSecs) {
+                if (loopPlayback) {
+                  mediaEl.currentTime = startSecs;
+                  mediaEl.play().catch(() => {});
+                } else {
+                  mediaEl.pause();
+                }
+              }
+            });
+          }
+          lyricsEl.appendChild(mediaEl);
+        }
+      } else {
+        for (const line of lines) {
+          const p = document.createElement('p');
+          p.textContent = line;
+          lyricsEl.appendChild(p);
+        }
       }
       applyTransition(lyricsEl, state.active_transition);
     }
@@ -381,13 +673,28 @@
     const ws = new WebSocket(`${proto}//${location.host}/ws/projector`);
     ws.onopen = () => {
       dotEl.classList.add('ok');
-      statusTextEl.textContent = 'Projector Live';
+      statusTextEl.textContent = isLocal ? 'Beamer' : 'Projector Live';
     };
     ws.onmessage = (ev) => {
-      try { render(JSON.parse(ev.data)); } catch (_) {}
+      try {
+        const data = JSON.parse(ev.data);
+        if (data && data.event === 'close_window') {
+          closingRequested = true;
+          document.querySelectorAll('video, audio').forEach(m => { try { m.pause(); } catch (_) {} });
+          if (isLocal) {
+            window.close();
+          }
+          return;
+        }
+        render(data);
+      } catch (_) {}
     };
     ws.onclose = () => {
       dotEl.classList.remove('ok');
+      if (closingRequested && isLocal) {
+        window.close();
+        return;
+      }
       statusTextEl.textContent = 'Reconnecting…';
       setTimeout(connect, 1500);
     };

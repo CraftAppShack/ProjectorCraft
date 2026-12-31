@@ -29,21 +29,30 @@ use lyrics_core::library::{
     library_display_name, load_library, summary_from_song,
 };
 use lyrics_core::live::{AudiencePayload, LiveState, ProjectorStylePayload, StageOverlay};
+use lyrics_core::media::{
+    SUPPORTED_AV_EXTENSIONS, SUPPORTED_IMAGE_EXTENSIONS, import_image_to_library_media,
+    import_media_to_library, is_supported_audio_extension,
+};
 use lyrics_core::model::{
     CURRENT_SCHEMA_VERSION, LanguageLayer, Section, Song, deduplicate_categories, sanitize_slug,
 };
 use lyrics_core::module::{
-    LoadedModule, ModulePreset, default_module_presets, delete_module, load_or_seed_modules,
-    save_module,
+    GroupTemplate, LoadedGroupTemplate, LoadedModule, ModulePreset, default_group_templates,
+    default_module_presets, delete_group_template, delete_module, load_or_seed_group_templates,
+    load_or_seed_modules, save_group_template, save_module,
 };
 use lyrics_core::plugin::{
-    BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID, BUILTIN_EXPORT_PDF_ID,
-    BUILTIN_IMPORT_AUDIO_TAGS_ID, BUILTIN_IMPORT_PPTX_ID, DisplayTarget, PluginId, PluginKind,
-    PluginRegistry,
+    BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID, BUILTIN_CONTENT_IMAGE_ID,
+    BUILTIN_EXPORT_PDF_ID, BUILTIN_IMPORT_AUDIO_TAGS_ID, BUILTIN_IMPORT_PPTX_ID, DisplayTarget,
+    PluginId, PluginKind, PluginRegistry,
 };
 use lyrics_core::pptx::{
     PptxFirstSlideMode, import_bytes_with_mode as import_pptx_bytes_with_mode,
     preview_first_slide as preview_pptx_first_slide,
+};
+use lyrics_core::session::{
+    LoadedSession, SessionFile, SessionItem, delete_session, load_sessions,
+    resolve_portable_song_path, save_session, to_portable_song_path,
 };
 use lyrics_core::users::{MasterSigningKey, UserError, UserRole, UserStore};
 use lyrics_server::{LibrarySongSnapshot, LiveServerHandle, LocalNetworkInfo, ServerError};
@@ -59,7 +68,9 @@ use crate::settings::{
     users_store_path,
 };
 use crate::theme::{RibbonMode, ThemeConfig};
-use crate::time_format::{utc_now_rfc3339_secs, utc_rfc3339_secs};
+use crate::time_format::{
+    resolve_target_time_today, utc_now_rfc3339_secs, utc_rfc3339_secs,
+};
 use crate::ui::sidebar::SidebarLibraryCache;
 
 pub(crate) const APP_NAME: &str = "ProjectorCraft";
@@ -174,6 +185,19 @@ pub(crate) enum SidebarDragPayload {
 pub(crate) enum PlaylistItemKind {
     Song { path: PathBuf, language: String },
     ContentModule { module_id: String },
+    GroupHeader { collapsed: bool, template_id: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleEditorSelection {
+    Module(String),
+    GroupTemplate(String),
+}
+
+impl PlaylistItemKind {
+    pub(crate) fn is_playable(&self) -> bool {
+        !matches!(self, Self::GroupHeader { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,7 +212,10 @@ pub(crate) struct OverlayChannelItem {
     pub(crate) id: usize,
     pub(crate) module_id: String,
     pub(crate) active: bool,
+    /// Currently published text shown on Beamer & web displays.
     pub(crate) live_text: String,
+    /// Local technician draft text edited in the UI; only pushed to `live_text` when shown or updated.
+    pub(crate) draft_text: String,
     /// Fixed UTC RFC3339 target timestamp captured when a countdown overlay is activated,
     /// so toggling other overlays or opening modal dialogs never resets the running timer.
     pub(crate) activated_target_iso: Option<String>,
@@ -206,6 +233,7 @@ pub(crate) struct BeamerViewportState {
     pub(crate) payload: AudiencePayload,
     pub(crate) style: PresentationStyle,
     pub(crate) hint_text: String,
+    pub(crate) library_root: Option<PathBuf>,
 }
 
 impl Default for BeamerViewportState {
@@ -217,6 +245,7 @@ impl Default for BeamerViewportState {
             payload: LiveState::default().to_beamer_payload(),
             style: PresentationStyle::dark_default(),
             hint_text: String::new(),
+            library_root: None,
         }
     }
 }
@@ -327,11 +356,22 @@ pub(crate) struct ProjectorCraftApp {
     pub(crate) beamer_state: Arc<Mutex<BeamerViewportState>>,
     pub(crate) beamer_process: BeamerProcessController,
     pub(crate) modules: Vec<LoadedModule>,
+    pub(crate) group_templates: Vec<LoadedGroupTemplate>,
+    pub(crate) module_editor_selection: Option<ModuleEditorSelection>,
     pub(crate) selected_module_id: Option<String>,
     pub(crate) module_editor_dirty: bool,
+    pub(crate) sessions: Vec<LoadedSession>,
+    pub(crate) active_session_id: Option<String>,
+    pub(crate) session_name_input: String,
+    pub(crate) session_date_input: String,
+    pub(crate) session_notes_input: String,
+    pub(crate) session_dirty: bool,
+    pub(crate) pending_session_delete: Option<String>,
     pub(crate) playlist_items: Vec<PlaylistItem>,
     pub(crate) active_playlist_item_id: Option<usize>,
     pub(crate) next_playlist_item_id: usize,
+    pub(crate) editing_playlist_group_id: Option<usize>,
+    pub(crate) editing_playlist_group_text: String,
     pub(crate) overlay_channel: Vec<OverlayChannelItem>,
     pub(crate) next_overlay_item_id: usize,
     pub(crate) overlay_panel_collapsed: bool,
@@ -464,7 +504,28 @@ impl ProjectorCraftApp {
                     .map(|preset| LoadedModule { path: None, preset })
                     .collect()
             });
+        let group_templates = settings
+            .last_library_path
+            .as_deref()
+            .map(load_or_seed_group_templates)
+            .unwrap_or_else(|| {
+                default_group_templates()
+                    .into_iter()
+                    .map(|template| LoadedGroupTemplate {
+                        path: None,
+                        template,
+                    })
+                    .collect()
+            });
         let selected_module_id = modules.first().map(|m| m.preset.id.clone());
+        let module_editor_selection = selected_module_id
+            .clone()
+            .map(ModuleEditorSelection::Module)
+            .or_else(|| {
+                group_templates
+                    .first()
+                    .map(|g| ModuleEditorSelection::GroupTemplate(g.template.id.clone()))
+            });
         let last_song_path = settings.last_song_path.clone();
         let show_start_screen = settings.show_start_screen_on_launch;
         let server_port_input = settings.server_config.port.to_string();
@@ -593,11 +654,22 @@ impl ProjectorCraftApp {
             beamer_state: Arc::new(Mutex::new(BeamerViewportState::default())),
             beamer_process: BeamerProcessController::default(),
             modules,
+            group_templates,
+            module_editor_selection,
             selected_module_id,
             module_editor_dirty: false,
+            sessions: Vec::new(),
+            active_session_id: None,
+            session_name_input: String::new(),
+            session_date_input: String::new(),
+            session_notes_input: String::new(),
+            session_dirty: false,
+            pending_session_delete: None,
             playlist_items: Vec::new(),
             active_playlist_item_id: None,
             next_playlist_item_id: 1,
+            editing_playlist_group_id: None,
+            editing_playlist_group_text: String::new(),
             overlay_channel: Vec::new(),
             next_overlay_item_id: 1,
             overlay_panel_collapsed: false,
@@ -616,6 +688,7 @@ impl ProjectorCraftApp {
         if let Some(path) = last_song_path.filter(|path| path.exists()) {
             app.load_song_file(&path);
         }
+        app.refresh_sessions();
         app
     }
 
@@ -1736,7 +1809,12 @@ impl ProjectorCraftApp {
                 .t_count("status-library-loaded", self.library_summaries.len());
         }
         self.sync_library_to_server();
+        if let Some(server) = &self.live_server {
+            server.update_library_root(self.settings.last_library_path.clone());
+        }
         self.refresh_modules();
+        self.refresh_group_templates();
+        self.refresh_sessions();
     }
 
     pub(crate) fn refresh_modules(&mut self) {
@@ -1758,7 +1836,220 @@ impl ProjectorCraftApp {
         if !valid {
             self.selected_module_id = self.modules.first().map(|m| m.preset.id.clone());
         }
+        if let Some(ModuleEditorSelection::Module(id)) = &self.module_editor_selection {
+            if !self.modules.iter().any(|m| m.preset.id == *id) {
+                self.module_editor_selection = self
+                    .selected_module_id
+                    .clone()
+                    .map(ModuleEditorSelection::Module);
+            }
+        }
         self.module_editor_dirty = false;
+    }
+
+    pub(crate) fn refresh_group_templates(&mut self) {
+        self.group_templates = self
+            .settings
+            .last_library_path
+            .as_deref()
+            .map(load_or_seed_group_templates)
+            .unwrap_or_else(|| {
+                default_group_templates()
+                    .into_iter()
+                    .map(|template| LoadedGroupTemplate {
+                        path: None,
+                        template,
+                    })
+                    .collect()
+            });
+        if let Some(ModuleEditorSelection::GroupTemplate(id)) = &self.module_editor_selection {
+            if !self.group_templates.iter().any(|g| g.template.id == *id) {
+                self.module_editor_selection = self
+                    .group_templates
+                    .first()
+                    .map(|g| ModuleEditorSelection::GroupTemplate(g.template.id.clone()))
+                    .or_else(|| {
+                        self.modules
+                            .first()
+                            .map(|m| ModuleEditorSelection::Module(m.preset.id.clone()))
+                    });
+            }
+        }
+    }
+
+    pub(crate) fn group_template_by_id(&self, id: &str) -> Option<&GroupTemplate> {
+        self.group_templates
+            .iter()
+            .find(|entry| entry.template.id == id)
+            .map(|entry| &entry.template)
+    }
+
+    pub(crate) fn create_new_group_template(&mut self) {
+        let name = self.i18n.t("group-template-new-default-name");
+        let template = GroupTemplate::new(name);
+        let id = template.id.clone();
+        self.group_templates.push(LoadedGroupTemplate {
+            path: None,
+            template,
+        });
+        self.module_editor_selection = Some(ModuleEditorSelection::GroupTemplate(id));
+        self.module_editor_dirty = true;
+    }
+
+    pub(crate) fn duplicate_selected_group_template(&mut self) {
+        let Some(ModuleEditorSelection::GroupTemplate(selected_id)) =
+            self.module_editor_selection.clone()
+        else {
+            return;
+        };
+        let Some(original) = self
+            .group_templates
+            .iter()
+            .find(|g| g.template.id == selected_id)
+            .map(|g| g.template.clone())
+        else {
+            return;
+        };
+        let copy_suffix = self.i18n.t("module-copy-suffix");
+        let duplicated = original.duplicated(&copy_suffix);
+        let new_id = duplicated.id.clone();
+        let saved_path = self
+            .settings
+            .last_library_path
+            .as_deref()
+            .and_then(|root| save_group_template(root, &duplicated, None).ok());
+        self.group_templates.push(LoadedGroupTemplate {
+            path: saved_path,
+            template: duplicated,
+        });
+        self.module_editor_selection = Some(ModuleEditorSelection::GroupTemplate(new_id));
+        self.module_editor_dirty = false;
+        self.status_message = self.i18n.t("status-group-template-duplicated");
+    }
+
+    pub(crate) fn save_selected_group_template(&mut self) {
+        let Some(ModuleEditorSelection::GroupTemplate(selected_id)) =
+            self.module_editor_selection.clone()
+        else {
+            return;
+        };
+        let Some(index) = self
+            .group_templates
+            .iter()
+            .position(|g| g.template.id == selected_id)
+        else {
+            return;
+        };
+        let Some(library_root) = self.settings.last_library_path.clone() else {
+            self.status_message = self.i18n.t("status-save-no-library");
+            return;
+        };
+        let previous_path = self.group_templates[index].path.clone();
+        let template = self.group_templates[index].template.clone();
+        match save_group_template(&library_root, &template, previous_path.as_deref()) {
+            Ok(saved_path) => {
+                self.group_templates[index].path = Some(saved_path);
+                self.group_templates[index].template.slug = Some(template.effective_slug());
+                self.module_editor_dirty = false;
+                self.refresh_active_item_background();
+                self.status_message =
+                    self.i18n
+                        .t_one("status-group-template-saved", "name", &template.name);
+            }
+            Err(error) => {
+                self.status_message = self.i18n.t_one(
+                    "status-group-template-save-error",
+                    "error",
+                    error.to_string(),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn delete_selected_group_template(&mut self) {
+        let Some(ModuleEditorSelection::GroupTemplate(selected_id)) =
+            self.module_editor_selection.clone()
+        else {
+            return;
+        };
+        let Some(index) = self
+            .group_templates
+            .iter()
+            .position(|g| g.template.id == selected_id)
+        else {
+            return;
+        };
+        let removed = self.group_templates.remove(index);
+        if let Some(path) = removed.path.as_deref() {
+            let _ = delete_group_template(path);
+        }
+        for item in &mut self.playlist_items {
+            if let PlaylistItemKind::GroupHeader { template_id, .. } = &mut item.kind {
+                if template_id.as_deref() == Some(selected_id.as_str()) {
+                    *template_id = None;
+                }
+            }
+        }
+        self.module_editor_selection = self
+            .group_templates
+            .first()
+            .map(|g| ModuleEditorSelection::GroupTemplate(g.template.id.clone()))
+            .or_else(|| {
+                self.modules
+                    .first()
+                    .map(|m| ModuleEditorSelection::Module(m.preset.id.clone()))
+            });
+        self.module_editor_dirty = false;
+        self.refresh_active_item_background();
+        self.status_message =
+            self.i18n
+                .t_one("status-group-template-deleted", "name", &removed.template.name);
+    }
+
+    pub(crate) fn pick_group_template_background_image(&mut self, template_id: String) {
+        if self.settings.last_library_path.is_none() {
+            self.status_message = self.i18n.t("status-save-no-library");
+            return;
+        }
+        self.native_dialogs
+            .request(NativeDialogRequest::PickBackgroundImage {
+                title: self.i18n.t("file-dialog-pick-bg-image"),
+                filter_name: self.i18n.t("file-dialog-filter-images"),
+                template_id,
+            });
+    }
+
+    pub(crate) fn pick_module_media_file(&mut self, module_id: String, is_image: bool) {
+        if self.settings.last_library_path.is_none() {
+            self.status_message = self.i18n.t("status-save-no-library");
+            return;
+        }
+        let (title, filter_name, extensions) = if is_image {
+            (
+                self.i18n.t("file-dialog-pick-content-image"),
+                self.i18n.t("file-dialog-filter-images"),
+                SUPPORTED_IMAGE_EXTENSIONS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            )
+        } else {
+            (
+                self.i18n.t("file-dialog-pick-av-media"),
+                self.i18n.t("file-dialog-filter-av"),
+                SUPPORTED_AV_EXTENSIONS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+            )
+        };
+        self.native_dialogs
+            .request(NativeDialogRequest::PickModuleMediaFile {
+                title,
+                filter_name,
+                extensions,
+                module_id,
+            });
     }
 
     pub(crate) fn create_new_module(&mut self) {
@@ -1766,7 +2057,8 @@ impl ProjectorCraftApp {
         let preset = ModulePreset::new(name, BUILTIN_ADDON_INFOBOX_ID, PluginKind::DisplayAddon);
         let id = preset.id.clone();
         self.modules.push(LoadedModule { path: None, preset });
-        self.selected_module_id = Some(id);
+        self.selected_module_id = Some(id.clone());
+        self.module_editor_selection = Some(ModuleEditorSelection::Module(id));
         self.module_editor_dirty = true;
         self.status_message = self.i18n.t("status-module-created");
     }
@@ -1795,7 +2087,8 @@ impl ProjectorCraftApp {
             path: saved_path,
             preset: duplicated,
         });
-        self.selected_module_id = Some(new_id);
+        self.selected_module_id = Some(new_id.clone());
+        self.module_editor_selection = Some(ModuleEditorSelection::Module(new_id));
         self.module_editor_dirty = false;
         self.status_message = self.i18n.t("status-module-duplicated");
     }
@@ -1846,14 +2139,363 @@ impl ProjectorCraftApp {
             .retain(|item| item.module_id != selected_id);
         self.playlist_items.retain(|item| match &item.kind {
             PlaylistItemKind::ContentModule { module_id } => module_id != &selected_id,
-            PlaylistItemKind::Song { .. } => true,
+            PlaylistItemKind::Song { .. } | PlaylistItemKind::GroupHeader { .. } => true,
         });
         self.selected_module_id = self.modules.first().map(|m| m.preset.id.clone());
+        self.module_editor_selection = self
+            .selected_module_id
+            .clone()
+            .map(ModuleEditorSelection::Module)
+            .or_else(|| {
+                self.group_templates
+                    .first()
+                    .map(|g| ModuleEditorSelection::GroupTemplate(g.template.id.clone()))
+            });
         self.module_editor_dirty = false;
         self.sync_active_overlays_to_live();
         self.status_message =
             self.i18n
                 .t_one("status-module-deleted", "name", &removed.preset.name);
+    }
+
+    fn playlist_items_to_session_items(&self) -> Vec<SessionItem> {
+        let root = self.settings.last_library_path.as_deref();
+        self.playlist_items
+            .iter()
+            .map(|item| match &item.kind {
+                PlaylistItemKind::Song { path, language } => SessionItem::Song {
+                    song_path: to_portable_song_path(root, path),
+                    title: item.title.clone(),
+                    language: language.clone(),
+                },
+                PlaylistItemKind::ContentModule { module_id } => SessionItem::ContentModule {
+                    module_id: module_id.clone(),
+                    title: item.title.clone(),
+                },
+                PlaylistItemKind::GroupHeader {
+                    collapsed,
+                    template_id,
+                } => SessionItem::GroupHeader {
+                    title: item.title.clone(),
+                    template_id: template_id.clone(),
+                    collapsed: *collapsed,
+                },
+            })
+            .collect()
+    }
+
+    fn load_session_into_playlist(&mut self, session: &SessionFile) {
+        let root = self.settings.last_library_path.as_deref();
+        let mut items = Vec::with_capacity(session.items.len());
+        for entry in &session.items {
+            let id = self.next_playlist_item_id;
+            self.next_playlist_item_id += 1;
+            match entry {
+                SessionItem::Song {
+                    song_path,
+                    title,
+                    language,
+                } => {
+                    items.push(PlaylistItem {
+                        id,
+                        title: title.clone(),
+                        kind: PlaylistItemKind::Song {
+                            path: resolve_portable_song_path(root, song_path),
+                            language: language.clone(),
+                        },
+                    });
+                }
+                SessionItem::ContentModule { module_id, title } => {
+                    items.push(PlaylistItem {
+                        id,
+                        title: title.clone(),
+                        kind: PlaylistItemKind::ContentModule {
+                            module_id: module_id.clone(),
+                        },
+                    });
+                }
+                SessionItem::GroupHeader {
+                    title,
+                    template_id,
+                    collapsed,
+                } => {
+                    items.push(PlaylistItem {
+                        id,
+                        title: title.clone(),
+                        kind: PlaylistItemKind::GroupHeader {
+                            collapsed: *collapsed,
+                            template_id: template_id.clone(),
+                        },
+                    });
+                }
+            }
+        }
+        self.playlist_items = items;
+        self.active_playlist_item_id = None;
+        self.active_session_id = Some(session.id.clone());
+        self.session_name_input = session.name.clone();
+        self.session_date_input = session.date.clone();
+        self.session_notes_input = session.notes.clone();
+        self.session_dirty = false;
+    }
+
+    pub(crate) fn refresh_sessions(&mut self) {
+        let loaded = self
+            .settings
+            .last_library_path
+            .as_deref()
+            .map(load_sessions)
+            .unwrap_or_default();
+        self.sessions = loaded;
+
+        if self.sessions.is_empty() {
+            let default_name = self.i18n.t("session-default-name");
+            let now = utc_now_rfc3339_secs();
+            let starter = SessionFile::new(default_name, &now);
+            let saved_path = self
+                .settings
+                .last_library_path
+                .as_deref()
+                .and_then(|root| save_session(root, &starter, None).ok());
+            self.sessions.push(LoadedSession {
+                path: saved_path,
+                session: starter.clone(),
+            });
+            self.load_session_into_playlist(&starter);
+            return;
+        }
+
+        let target = self
+            .active_session_id
+            .as_deref()
+            .or(self.settings.last_session_id.as_deref())
+            .and_then(|id| self.sessions.iter().find(|s| s.session.id == id))
+            .or_else(|| self.sessions.first())
+            .map(|s| s.session.clone());
+
+        if let Some(session) = target {
+            self.load_session_into_playlist(&session);
+        }
+    }
+
+    pub(crate) fn mark_session_dirty_and_sync(&mut self) {
+        self.session_dirty = true;
+        let items = self.playlist_items_to_session_items();
+        let now = utc_now_rfc3339_secs();
+        if let Some(active_id) = self.active_session_id.clone() {
+            if let Some(entry) = self.sessions.iter_mut().find(|s| s.session.id == active_id) {
+                let clean_name = self.session_name_input.trim();
+                if !clean_name.is_empty() {
+                    entry.session.name = clean_name.to_owned();
+                }
+                entry.session.date = self.session_date_input.trim().to_owned();
+                entry.session.notes = self.session_notes_input.clone();
+                entry.session.items = items;
+                entry.session.updated_at = now;
+                if let Some(root) = self.settings.last_library_path.clone() {
+                    let prev = entry.path.clone();
+                    if let Ok(saved) = save_session(&root, &entry.session, prev.as_deref()) {
+                        entry.path = Some(saved);
+                        self.session_dirty = false;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn save_active_session(&mut self) {
+        let Some(active_id) = self.active_session_id.clone() else {
+            return;
+        };
+        let Some(library_root) = self.settings.last_library_path.clone() else {
+            self.status_message = self.i18n.t("status-save-no-library");
+            return;
+        };
+        let items = self.playlist_items_to_session_items();
+        let now = utc_now_rfc3339_secs();
+        let Some(idx) = self.sessions.iter().position(|s| s.session.id == active_id) else {
+            return;
+        };
+        let clean_name = self.session_name_input.trim();
+        if !clean_name.is_empty() {
+            self.sessions[idx].session.name = clean_name.to_owned();
+        }
+        self.sessions[idx].session.date = self.session_date_input.trim().to_owned();
+        self.sessions[idx].session.notes = self.session_notes_input.clone();
+        self.sessions[idx].session.items = items;
+        self.sessions[idx].session.updated_at = now;
+
+        let prev_path = self.sessions[idx].path.clone();
+        let snapshot = self.sessions[idx].session.clone();
+        match save_session(&library_root, &snapshot, prev_path.as_deref()) {
+            Ok(saved_path) => {
+                self.sessions[idx].path = Some(saved_path);
+                self.sessions[idx].session.slug = Some(snapshot.effective_slug());
+                self.session_dirty = false;
+                self.sessions.sort_by(|a, b| {
+                    a.session
+                        .name
+                        .to_lowercase()
+                        .cmp(&b.session.name.to_lowercase())
+                        .then_with(|| a.session.id.cmp(&b.session.id))
+                });
+                self.settings.last_session_id = Some(active_id);
+                let _ = self.settings.save();
+                self.status_message =
+                    self.i18n
+                        .t_one("status-session-saved", "name", &snapshot.name);
+            }
+            Err(error) => {
+                self.status_message =
+                    self.i18n
+                        .t_one("status-session-save-error", "error", error.to_string());
+            }
+        }
+    }
+
+    /// Switches the active prepared session without interrupting the currently running `LiveState`.
+    pub(crate) fn select_session(&mut self, session_id: &str) {
+        if self.active_session_id.as_deref() == Some(session_id) {
+            return;
+        }
+        if self.session_dirty {
+            self.mark_session_dirty_and_sync();
+        }
+        let Some(target) = self
+            .sessions
+            .iter()
+            .find(|s| s.session.id == session_id)
+            .map(|s| s.session.clone())
+        else {
+            return;
+        };
+        self.load_session_into_playlist(&target);
+        self.settings.last_session_id = Some(target.id.clone());
+        let _ = self.settings.save();
+        self.status_message = self
+            .i18n
+            .t_one("status-session-switched", "name", &target.name);
+    }
+
+    pub(crate) fn create_new_session(&mut self, name_override: Option<String>) {
+        if self.session_dirty {
+            self.mark_session_dirty_and_sync();
+        }
+        let base_name = name_override
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.i18n.t("session-new-default-name"));
+        let now = utc_now_rfc3339_secs();
+        let new_session = SessionFile::new(base_name, &now);
+        let saved_path = self
+            .settings
+            .last_library_path
+            .as_deref()
+            .and_then(|root| save_session(root, &new_session, None).ok());
+        let created_name = new_session.name.clone();
+        self.sessions.push(LoadedSession {
+            path: saved_path,
+            session: new_session.clone(),
+        });
+        self.sessions.sort_by(|a, b| {
+            a.session
+                .name
+                .to_lowercase()
+                .cmp(&b.session.name.to_lowercase())
+                .then_with(|| a.session.id.cmp(&b.session.id))
+        });
+        self.load_session_into_playlist(&new_session);
+        self.settings.last_session_id = Some(new_session.id);
+        let _ = self.settings.save();
+        self.status_message =
+            self.i18n
+                .t_one("status-session-created", "name", &created_name);
+    }
+
+    pub(crate) fn duplicate_active_session(&mut self) {
+        self.mark_session_dirty_and_sync();
+        let Some(active_id) = self.active_session_id.clone() else {
+            return;
+        };
+        let Some(original) = self
+            .sessions
+            .iter()
+            .find(|s| s.session.id == active_id)
+            .map(|s| s.session.clone())
+        else {
+            return;
+        };
+        let copy_suffix = self.i18n.t("module-copy-suffix");
+        let now = utc_now_rfc3339_secs();
+        let duplicated = original.duplicated(&copy_suffix, &now);
+        let saved_path = self
+            .settings
+            .last_library_path
+            .as_deref()
+            .and_then(|root| save_session(root, &duplicated, None).ok());
+        let dup_name = duplicated.name.clone();
+        self.sessions.push(LoadedSession {
+            path: saved_path,
+            session: duplicated.clone(),
+        });
+        self.sessions.sort_by(|a, b| {
+            a.session
+                .name
+                .to_lowercase()
+                .cmp(&b.session.name.to_lowercase())
+                .then_with(|| a.session.id.cmp(&b.session.id))
+        });
+        self.load_session_into_playlist(&duplicated);
+        self.settings.last_session_id = Some(duplicated.id);
+        let _ = self.settings.save();
+        self.status_message =
+            self.i18n
+                .t_one("status-session-duplicated", "name", &dup_name);
+    }
+
+    pub(crate) fn request_delete_active_session(&mut self) {
+        let Some(active_id) = self.active_session_id.clone() else {
+            return;
+        };
+        if self.playlist_items.is_empty() {
+            self.delete_session_by_id(&active_id);
+        } else {
+            self.pending_session_delete = Some(active_id);
+        }
+    }
+
+    pub(crate) fn delete_session_by_id(&mut self, session_id: &str) {
+        self.pending_session_delete = None;
+        let Some(idx) = self.sessions.iter().position(|s| s.session.id == session_id) else {
+            return;
+        };
+        let removed = self.sessions.remove(idx);
+        if let Some(path) = removed.path.as_deref() {
+            let _ = delete_session(path);
+        }
+        if self.sessions.is_empty() {
+            let default_name = self.i18n.t("session-default-name");
+            let now = utc_now_rfc3339_secs();
+            let starter = SessionFile::new(default_name, &now);
+            let saved_path = self
+                .settings
+                .last_library_path
+                .as_deref()
+                .and_then(|root| save_session(root, &starter, None).ok());
+            self.sessions.push(LoadedSession {
+                path: saved_path,
+                session: starter.clone(),
+            });
+            self.load_session_into_playlist(&starter);
+        } else if self.active_session_id.as_deref() == Some(session_id) {
+            let next = self.sessions[0].session.clone();
+            self.load_session_into_playlist(&next);
+        }
+        self.settings.last_session_id = self.active_session_id.clone();
+        let _ = self.settings.save();
+        self.status_message = self
+            .i18n
+            .t_one("status-session-deleted", "name", &removed.session.name);
     }
 
     pub(crate) fn add_song_to_playlist(&mut self, path: PathBuf, title: String, language: String) {
@@ -1864,6 +2506,7 @@ impl ProjectorCraftApp {
             title,
             kind: PlaylistItemKind::Song { path, language },
         });
+        self.mark_session_dirty_and_sync();
     }
 
     pub(crate) fn add_content_module_to_playlist(&mut self, module_id: String) {
@@ -1882,6 +2525,68 @@ impl ProjectorCraftApp {
             title: preset.name,
             kind: PlaylistItemKind::ContentModule { module_id },
         });
+        self.mark_session_dirty_and_sync();
+    }
+
+    pub(crate) fn add_playlist_group_header(
+        &mut self,
+        title: impl Into<String>,
+        template_id: Option<String>,
+    ) -> usize {
+        let id = self.next_playlist_item_id;
+        self.next_playlist_item_id += 1;
+        let label = title.into();
+        let clean = if label.trim().is_empty() {
+            self.i18n.t("playlist-group-default-name")
+        } else {
+            label.trim().to_owned()
+        };
+        self.playlist_items.push(PlaylistItem {
+            id,
+            title: clean,
+            kind: PlaylistItemKind::GroupHeader {
+                collapsed: false,
+                template_id,
+            },
+        });
+        self.mark_session_dirty_and_sync();
+        id
+    }
+
+    pub(crate) fn toggle_playlist_group_collapsed(&mut self, group_id: usize) {
+        if let Some(item) = self.playlist_items.iter_mut().find(|i| i.id == group_id) {
+            if let PlaylistItemKind::GroupHeader { collapsed, .. } = &mut item.kind {
+                *collapsed = !*collapsed;
+            }
+        }
+        self.mark_session_dirty_and_sync();
+    }
+
+    pub(crate) fn rename_playlist_group_header(&mut self, group_id: usize, new_title: &str) {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(item) = self.playlist_items.iter_mut().find(|i| i.id == group_id) {
+            if matches!(item.kind, PlaylistItemKind::GroupHeader { .. }) {
+                item.title = trimmed.to_owned();
+            }
+        }
+        self.mark_session_dirty_and_sync();
+    }
+
+    pub(crate) fn set_playlist_group_template(
+        &mut self,
+        group_id: usize,
+        new_template_id: Option<String>,
+    ) {
+        if let Some(item) = self.playlist_items.iter_mut().find(|i| i.id == group_id) {
+            if let PlaylistItemKind::GroupHeader { template_id, .. } = &mut item.kind {
+                *template_id = new_template_id;
+            }
+        }
+        self.mark_session_dirty_and_sync();
+        self.refresh_active_item_background();
     }
 
     pub(crate) fn reorder_playlist_item(&mut self, from: usize, to: usize) {
@@ -1890,6 +2595,44 @@ impl ProjectorCraftApp {
         }
         let item = self.playlist_items.remove(from);
         self.playlist_items.insert(to, item);
+        self.mark_session_dirty_and_sync();
+        self.refresh_active_item_background();
+    }
+
+    pub(crate) fn resolve_enclosing_group_template_id(&self, item_id: usize) -> Option<String> {
+        enclosing_group_template_id(&self.playlist_items, item_id)
+    }
+
+    fn resolve_projector_background_for_playlist_item(
+        &self,
+        item_id: usize,
+    ) -> Option<lyrics_core::live::ProjectorBackground> {
+        let inherited = self
+            .resolve_enclosing_group_template_id(item_id)
+            .and_then(|tid| self.group_template_by_id(&tid))
+            .and_then(GroupTemplate::to_projector_background);
+
+        let item = self.playlist_items.iter().find(|i| i.id == item_id)?;
+        match &item.kind {
+            PlaylistItemKind::Song { .. } => inherited,
+            PlaylistItemKind::ContentModule { module_id } => self
+                .modules
+                .iter()
+                .find(|m| m.preset.id == *module_id)
+                .and_then(|m| m.preset.resolve_projector_background(inherited)),
+            PlaylistItemKind::GroupHeader { .. } => None,
+        }
+    }
+
+    pub(crate) fn refresh_active_item_background(&mut self) {
+        let Some(active_id) = self.active_playlist_item_id else {
+            return;
+        };
+        let next_bg = self.resolve_projector_background_for_playlist_item(active_id);
+        if self.live_state.projector_background != next_bg {
+            self.live_state.projector_background = next_bg;
+            self.sync_live_state_to_server();
+        }
     }
 
     pub(crate) fn activate_playlist_item(&mut self, item_id: usize) {
@@ -1901,10 +2644,15 @@ impl ProjectorCraftApp {
         else {
             return;
         };
+        if !item.kind.is_playable() {
+            return;
+        }
+        let resolved_bg = self.resolve_projector_background_for_playlist_item(item_id);
         self.active_playlist_item_id = Some(item_id);
         match item.kind {
             PlaylistItemKind::Song { path, language } => {
                 self.live_state.active_content = None;
+                self.live_state.projector_background = resolved_bg;
                 let lang = (!language.is_empty()).then_some(language.as_str());
                 self.push_library_song_to_live(&path, lang);
             }
@@ -1923,6 +2671,7 @@ impl ProjectorCraftApp {
                     self.live_state.current_section_index = None;
                     self.live_state.full_chordpro = None;
                     self.live_state.active_content = Some(preset.to_content_descriptor());
+                    self.live_state.projector_background = resolved_bg;
                     self.live_state.clear_text = false;
                     self.sync_live_state_to_server();
                     self.status_message =
@@ -1930,6 +2679,7 @@ impl ProjectorCraftApp {
                             .t_one("status-live-song-pushed", "title", &preset.name);
                 }
             }
+            PlaylistItemKind::GroupHeader { .. } => {}
         }
     }
 
@@ -1944,48 +2694,168 @@ impl ProjectorCraftApp {
         };
         let id = self.next_overlay_item_id;
         self.next_overlay_item_id += 1;
+        let initial_text = preset.default_text.unwrap_or_default();
         self.overlay_channel.push(OverlayChannelItem {
             id,
             module_id,
             active: false,
-            live_text: preset.default_text.unwrap_or_default(),
+            live_text: initial_text.clone(),
+            draft_text: initial_text,
             activated_target_iso: None,
         });
         self.overlay_panel_collapsed = false;
     }
 
+    fn compute_countdown_target_iso(&self, preset: &ModulePreset) -> Option<(String, bool)> {
+        if preset
+            .config_json
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            != Some("countdown")
+        {
+            return None;
+        }
+        let countdown_type = preset
+            .config_json
+            .get("countdown_type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("duration");
+        if countdown_type == "target_time" {
+            let target_str = preset
+                .config_json
+                .get("target_time")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("10:00:00");
+            if let Some((target_utc, remaining_secs)) = resolve_target_time_today(target_str) {
+                return Some((utc_rfc3339_secs(target_utc), remaining_secs <= 0));
+            }
+        }
+        let secs = preset
+            .config_json
+            .get("duration_seconds")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(300)
+            .clamp(5, 86_400);
+        Some((utc_rfc3339_secs(Utc::now() + chrono::Duration::seconds(secs)), false))
+    }
+
+    fn preset_auto_advances_on_expire(&self, module_id: &str) -> bool {
+        self.modules
+            .iter()
+            .find(|m| m.preset.id == module_id)
+            .and_then(|m| m.preset.config_json.get("auto_advance_on_expire"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn activate_overlay_index_with_skip(&mut self, start_idx: usize) {
+        let len = self.overlay_channel.len();
+        let mut idx = start_idx;
+        let mut hops = 0;
+        while idx < len && hops < len {
+            hops += 1;
+            let module_id = self.overlay_channel[idx].module_id.clone();
+            let preset = self
+                .modules
+                .iter()
+                .find(|m| m.preset.id == module_id)
+                .map(|m| m.preset.clone());
+            let target_info = preset
+                .as_ref()
+                .and_then(|p| self.compute_countdown_target_iso(p));
+            let auto_advance = self.preset_auto_advances_on_expire(&module_id);
+
+            if let Some((target_iso, already_expired)) = target_info {
+                if already_expired && auto_advance {
+                    self.overlay_channel[idx].active = false;
+                    self.overlay_channel[idx].activated_target_iso = None;
+                    idx += 1;
+                    continue;
+                }
+                self.overlay_channel[idx].active = true;
+                self.overlay_channel[idx].live_text = self.overlay_channel[idx].draft_text.clone();
+                self.overlay_channel[idx].activated_target_iso = Some(target_iso);
+                return;
+            } else {
+                self.overlay_channel[idx].active = true;
+                self.overlay_channel[idx].live_text = self.overlay_channel[idx].draft_text.clone();
+                self.overlay_channel[idx].activated_target_iso = None;
+                return;
+            }
+        }
+        // Reached end of overlay channel after skipping expired target-time module(s):
+        // advance to the next playlist item if one is available.
+        self.advance_to_next_playlist_item();
+    }
+
+    fn advance_to_next_playlist_item(&mut self) {
+        if self.playlist_items.is_empty() {
+            return;
+        }
+        let next_id = next_playable_playlist_item_id(
+            &self.playlist_items,
+            self.active_playlist_item_id,
+        );
+        if let Some(id) = next_id {
+            self.activate_playlist_item(id);
+        }
+    }
+
+    pub(crate) fn check_expired_countdown_overlays(&mut self) {
+        let now = Utc::now();
+        let expired_idx = self
+            .overlay_channel
+            .iter()
+            .enumerate()
+            .find_map(|(idx, item)| {
+                if !item.active {
+                    return None;
+                }
+                let target_iso = item.activated_target_iso.as_deref()?;
+                if !self.preset_auto_advances_on_expire(&item.module_id) {
+                    return None;
+                }
+                let target = chrono::DateTime::parse_from_rfc3339(target_iso)
+                    .ok()?
+                    .with_timezone(&Utc);
+                (now >= target).then_some(idx)
+            });
+
+        if let Some(idx) = expired_idx {
+            self.overlay_channel[idx].active = false;
+            self.overlay_channel[idx].activated_target_iso = None;
+            if idx + 1 < self.overlay_channel.len() {
+                self.activate_overlay_index_with_skip(idx + 1);
+            } else {
+                self.advance_to_next_playlist_item();
+            }
+            self.sync_active_overlays_to_live();
+        }
+    }
+
     pub(crate) fn toggle_overlay_item(&mut self, overlay_id: usize) {
+        if let Some(idx) = self
+            .overlay_channel
+            .iter()
+            .position(|item| item.id == overlay_id)
+        {
+            if self.overlay_channel[idx].active {
+                self.overlay_channel[idx].active = false;
+                self.overlay_channel[idx].activated_target_iso = None;
+            } else {
+                self.activate_overlay_index_with_skip(idx);
+            }
+        }
+        self.sync_active_overlays_to_live();
+    }
+
+    pub(crate) fn commit_overlay_draft_text(&mut self, overlay_id: usize) {
         if let Some(item) = self
             .overlay_channel
             .iter_mut()
             .find(|item| item.id == overlay_id)
         {
-            item.active = !item.active;
-            if item.active {
-                let countdown_secs = self
-                    .modules
-                    .iter()
-                    .find(|m| m.preset.id == item.module_id)
-                    .filter(|m| {
-                        m.preset
-                            .config_json
-                            .get("mode")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("countdown")
-                    })
-                    .map(|m| {
-                        m.preset
-                            .config_json
-                            .get("duration_seconds")
-                            .and_then(serde_json::Value::as_i64)
-                            .unwrap_or(300)
-                            .clamp(5, 86_400)
-                    });
-                item.activated_target_iso = countdown_secs
-                    .map(|secs| utc_rfc3339_secs(Utc::now() + chrono::Duration::seconds(secs)));
-            } else {
-                item.activated_target_iso = None;
-            }
+            item.live_text = item.draft_text.clone();
         }
         self.sync_active_overlays_to_live();
     }
@@ -2018,6 +2888,22 @@ impl ProjectorCraftApp {
 
             let countdown_target_iso = if routed.payload.addon_type == "countdown" {
                 let target_iso = item.activated_target_iso.get_or_insert_with(|| {
+                    let countdown_type = preset
+                        .config_json
+                        .get("countdown_type")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("duration");
+                    if countdown_type == "target_time" {
+                        if let Some(target_str) = preset
+                            .config_json
+                            .get("target_time")
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            if let Some((target_utc, _)) = resolve_target_time_today(target_str) {
+                                return utc_rfc3339_secs(target_utc);
+                            }
+                        }
+                    }
                     let secs = preset
                         .config_json
                         .get("duration_seconds")
@@ -2070,8 +2956,12 @@ impl ProjectorCraftApp {
     /// Drives background live-mode duties (live server polling, Beamer clock/countdown ticks)
     /// independently of Backstage or open modal dialogs in the Regie window.
     pub(crate) fn tick_background_services(&self, ctx: &egui::Context) {
-        if self.live_server.is_some() || self.beamer_process.is_running() {
-            // Keep chat messages, presence, queue proposals, and detached Beamer exit status fresh.
+        if self.live_server.is_some()
+            || self.beamer_process.is_running()
+            || self.has_time_based_live_overlay()
+        {
+            // Keep chat messages, presence, queue proposals, detached Beamer status,
+            // and countdown auto-advance timers fresh even behind modal dialogs.
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if self.beamer_window_open
@@ -2354,6 +3244,7 @@ impl ProjectorCraftApp {
             initial_chat,
             initial_users,
             signing_key,
+            self.settings.last_library_path.clone(),
         ) {
             Ok(handle) => {
                 let addr = handle.bound_addr().to_string();
@@ -2383,15 +3274,37 @@ impl ProjectorCraftApp {
         self.start_live_server();
     }
 
-    fn live_state_for_server(&self) -> LiveState {
-        let mut state = self.live_state.clone();
-        let style = self.audience_presentation_style();
-        state.beamer_style = Some(ProjectorStylePayload {
+    pub(crate) fn stream_presentation_style(&self) -> PresentationStyle {
+        if let Some(stream) = self
+            .display_screens
+            .iter()
+            .find(|screen| screen.role == DisplayScreenRole::Stream)
+        {
+            if !stream.inherit_default_style {
+                return stream.style.clone();
+            }
+        }
+        self.audience_presentation_style()
+    }
+
+    fn style_to_projector_payload(style: &PresentationStyle) -> ProjectorStylePayload {
+        ProjectorStylePayload {
             background: style.background,
             lyrics_color: style.lyrics_color,
             highlight_color: style.highlight_color,
             lyrics_font_size: style.lyrics_font_size,
-        });
+            text_outline_enabled: style.text_outline_enabled,
+            text_outline_color: style.text_outline_color,
+            text_outline_width: style.text_outline_width,
+        }
+    }
+
+    pub(crate) fn live_state_for_server(&self) -> LiveState {
+        let mut state = self.live_state.clone();
+        let beamer_style = self.audience_presentation_style();
+        let stream_style = self.stream_presentation_style();
+        state.beamer_style = Some(Self::style_to_projector_payload(&beamer_style));
+        state.stream_style = Some(Self::style_to_projector_payload(&stream_style));
         state
     }
 
@@ -3334,6 +4247,106 @@ impl ProjectorCraftApp {
             NativeDialogOutcome::ExportFile { path: None, .. } => {
                 self.status_message = self.i18n.t("status-export-cancelled");
             }
+            NativeDialogOutcome::PickBackgroundImage {
+                template_id,
+                path: Some(source_path),
+            } => {
+                if let Some(library_root) = self.settings.last_library_path.clone() {
+                    match import_image_to_library_media(&library_root, &source_path) {
+                        Ok(rel_path) => {
+                            if let Some(entry) = self
+                                .group_templates
+                                .iter_mut()
+                                .find(|g| g.template.id == template_id)
+                            {
+                                entry.template.background_image = Some(rel_path.clone());
+                                self.module_editor_selection =
+                                    Some(ModuleEditorSelection::GroupTemplate(template_id));
+                                self.save_selected_group_template();
+                                self.status_message = self.i18n.t_one(
+                                    "status-bg-image-imported",
+                                    "path",
+                                    &rel_path,
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            self.status_message = self.i18n.t_one(
+                                "status-bg-image-import-error",
+                                "error",
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            NativeDialogOutcome::PickBackgroundImage { path: None, .. } => {}
+            NativeDialogOutcome::PickModuleMediaFile {
+                module_id,
+                path: Some(source_path),
+            } => {
+                if let Some(library_root) = self.settings.last_library_path.clone() {
+                    let is_image = self
+                        .modules
+                        .iter()
+                        .find(|m| m.preset.id == module_id)
+                        .is_some_and(|m| m.preset.plugin_id.as_str() == BUILTIN_CONTENT_IMAGE_ID);
+                    let allowed = if is_image {
+                        SUPPORTED_IMAGE_EXTENSIONS
+                    } else {
+                        SUPPORTED_AV_EXTENSIONS
+                    };
+                    match import_media_to_library(&library_root, &source_path, allowed) {
+                        Ok(rel_path) => {
+                            if let Some(entry) =
+                                self.modules.iter_mut().find(|m| m.preset.id == module_id)
+                            {
+                                let content_type = if is_image {
+                                    "image"
+                                } else if Path::new(&rel_path)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(is_supported_audio_extension)
+                                {
+                                    "audio"
+                                } else {
+                                    "video"
+                                };
+                                if !entry.preset.config_json.is_object() {
+                                    entry.preset.config_json = serde_json::json!({});
+                                }
+                                if let Some(obj) = entry.preset.config_json.as_object_mut() {
+                                    obj.insert(
+                                        "content_type".to_owned(),
+                                        serde_json::Value::String(content_type.to_owned()),
+                                    );
+                                    obj.insert(
+                                        "uri".to_owned(),
+                                        serde_json::Value::String(rel_path.clone()),
+                                    );
+                                }
+                                self.selected_module_id = Some(module_id.clone());
+                                self.module_editor_selection =
+                                    Some(ModuleEditorSelection::Module(module_id));
+                                self.save_selected_module();
+                                self.status_message = self.i18n.t_one(
+                                    "status-media-file-imported",
+                                    "path",
+                                    &rel_path,
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            self.status_message = self.i18n.t_one(
+                                "status-media-file-import-error",
+                                "error",
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            NativeDialogOutcome::PickModuleMediaFile { path: None, .. } => {}
         }
     }
 
@@ -3545,6 +4558,7 @@ impl ProjectorCraftApp {
 
 impl App for ProjectorCraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
+        self.check_expired_countdown_overlays();
         self.tick_background_services(ui.ctx());
         if let Some(outcome) = self.native_dialogs.step(ui.ctx(), frame) {
             self.handle_native_dialog_outcome(outcome);
@@ -3843,4 +4857,78 @@ mod tests {
         assert_eq!(screens.len(), 2);
         assert_eq!(screens[1].role, DisplayScreenRole::Audience);
     }
+
+    #[test]
+    fn next_playable_playlist_item_skips_group_headers() {
+        let items = vec![
+            PlaylistItem {
+                id: 1,
+                title: "Intro".to_owned(),
+                kind: PlaylistItemKind::GroupHeader {
+                    collapsed: false,
+                    template_id: Some("tpl-intro".to_owned()),
+                },
+            },
+            PlaylistItem {
+                id: 2,
+                title: "Welcome".to_owned(),
+                kind: PlaylistItemKind::ContentModule {
+                    module_id: "m1".to_owned(),
+                },
+            },
+            PlaylistItem {
+                id: 3,
+                title: "Worship".to_owned(),
+                kind: PlaylistItemKind::GroupHeader {
+                    collapsed: false,
+                    template_id: Some("tpl-worship".to_owned()),
+                },
+            },
+            PlaylistItem {
+                id: 4,
+                title: "Morning Light".to_owned(),
+                kind: PlaylistItemKind::Song {
+                    path: PathBuf::from("morning-light.json"),
+                    language: "en".to_owned(),
+                },
+            },
+        ];
+
+        assert_eq!(next_playable_playlist_item_id(&items, None), Some(2));
+        assert_eq!(next_playable_playlist_item_id(&items, Some(2)), Some(4));
+        assert_eq!(next_playable_playlist_item_id(&items, Some(4)), None);
+
+        assert_eq!(
+            enclosing_group_template_id(&items, 2).as_deref(),
+            Some("tpl-intro")
+        );
+        assert_eq!(
+            enclosing_group_template_id(&items, 4).as_deref(),
+            Some("tpl-worship")
+        );
+    }
+}
+
+pub(crate) fn enclosing_group_template_id(items: &[PlaylistItem], item_id: usize) -> Option<String> {
+    let idx = items.iter().position(|item| item.id == item_id)?;
+    for prev in items[..idx].iter().rev() {
+        if let PlaylistItemKind::GroupHeader { template_id, .. } = &prev.kind {
+            return template_id.clone();
+        }
+    }
+    None
+}
+
+pub(crate) fn next_playable_playlist_item_id(
+    items: &[PlaylistItem],
+    current_id: Option<usize>,
+) -> Option<usize> {
+    let start_idx = match current_id {
+        Some(id) => items.iter().position(|item| item.id == id).map(|pos| pos + 1)?,
+        None => 0,
+    };
+    items[start_idx..]
+        .iter()
+        .find(|item| item.kind.is_playable())
+        .map(|item| item.id)
 }

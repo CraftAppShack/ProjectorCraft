@@ -8,6 +8,7 @@ pub mod state;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -36,6 +37,9 @@ pub struct LiveServerHandle {
     auth_policy: Arc<Mutex<ServerAuthPolicy>>,
     chat_state: Arc<Mutex<ChatState>>,
     chat_events_tx: broadcast::Sender<ChatBroadcastEvent>,
+    projector_close_tx: broadcast::Sender<()>,
+    active_sessions: Arc<Mutex<HashMap<String, state::ActiveWsSession>>>,
+    library_root: Arc<Mutex<Option<PathBuf>>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     worker_thread: Option<JoinHandle<()>>,
 }
@@ -48,9 +52,61 @@ impl LiveServerHandle {
         initial_chat: ChatState,
         initial_users: UserStore,
         signing_key: MasterSigningKey,
+        initial_library_root: Option<PathBuf>,
     ) -> Result<Self, ServerError> {
         config.validate()?;
+        Self::start_internal(
+            config,
+            initial_state,
+            initial_library,
+            initial_chat,
+            initial_users,
+            signing_key,
+            initial_library_root,
+            false,
+        )
+    }
 
+    /// Starts an invisible, passwordless loopback-only (`127.0.0.1:0`) projector server
+    /// dedicated to the local Beamer window on the same machine.
+    /// Completely independent of the LAN Live Server (works offline and ignores PIN settings).
+    pub fn start_local_projector(
+        initial_state: LiveState,
+        initial_library_root: Option<PathBuf>,
+    ) -> Result<Self, ServerError> {
+        let config = ServerConfig {
+            bind_host: "127.0.0.1".to_owned(),
+            port: 0,
+            public_host: Some("127.0.0.1".to_owned()),
+            require_audience_pin: false,
+            require_projector_pin: false,
+            audience_max_slots: None,
+            show_cookie_notice: false,
+            cookie_notice_text: None,
+        };
+        Self::start_internal(
+            config,
+            initial_state,
+            Vec::new(),
+            ChatState::default(),
+            UserStore::default(),
+            MasterSigningKey::ephemeral(),
+            initial_library_root,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_internal(
+        config: ServerConfig,
+        initial_state: LiveState,
+        initial_library: Vec<LibrarySongSnapshot>,
+        initial_chat: ChatState,
+        initial_users: UserStore,
+        signing_key: MasterSigningKey,
+        initial_library_root: Option<PathBuf>,
+        local_projector_only: bool,
+    ) -> Result<Self, ServerError> {
         let (live_state_tx, live_state_rx) = watch::channel(initial_state);
         let (library_tx, library_rx) = watch::channel(initial_library);
         let queue_proposals = Arc::new(Mutex::new(Vec::new()));
@@ -65,6 +121,8 @@ impl LiveServerHandle {
         let active_sessions = Arc::new(Mutex::new(HashMap::new()));
         let chat_state = Arc::new(Mutex::new(initial_chat));
         let (chat_events_tx, _) = broadcast::channel::<ChatBroadcastEvent>(256);
+        let (projector_close_tx, _) = broadcast::channel::<()>(8);
+        let library_root = Arc::new(Mutex::new(initial_library_root));
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let (startup_tx, startup_rx) = oneshot::channel::<Result<SocketAddr, ServerError>>();
 
@@ -75,18 +133,25 @@ impl LiveServerHandle {
             user_store: Arc::clone(&user_store),
             signing_key: Arc::new(signing_key),
             auth_policy: Arc::clone(&auth_policy),
-            active_sessions,
+            active_sessions: Arc::clone(&active_sessions),
             chat_state: Arc::clone(&chat_state),
             chat_events_tx: chat_events_tx.clone(),
+            projector_close_tx: projector_close_tx.clone(),
+            library_root: Arc::clone(&library_root),
         };
         let bind_host = config.normalized_bind_host();
         let port = config.port;
+        let thread_name = if local_projector_only {
+            "lyrics-local-projector".to_owned()
+        } else {
+            "lyrics-live-server".to_owned()
+        };
 
         let worker_thread = std::thread::Builder::new()
-            .name("lyrics-live-server".to_owned())
+            .name(thread_name)
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                    .worker_threads(if local_projector_only { 1 } else { 2 })
                     .enable_all()
                     .build()
                 {
@@ -117,7 +182,11 @@ impl LiveServerHandle {
                         }
                     };
 
-                    let router = routes::build_router(shared);
+                    let router = if local_projector_only {
+                        routes::build_local_projector_router(shared)
+                    } else {
+                        routes::build_router(shared)
+                    };
                     let _ = startup_tx.send(Ok(bound_addr));
 
                     let _ = axum::serve(listener, router)
@@ -140,6 +209,9 @@ impl LiveServerHandle {
                 auth_policy,
                 chat_state,
                 chat_events_tx,
+                projector_close_tx,
+                active_sessions,
+                library_root,
                 shutdown_tx: Some(shutdown_tx),
                 worker_thread: Some(worker_thread),
             }),
@@ -168,12 +240,37 @@ impl LiveServerHandle {
         self.config.client_urls()
     }
 
+    pub fn local_projector_url(&self) -> String {
+        format!("http://127.0.0.1:{}/projector?local=1", self.bound_addr.port())
+    }
+
+    pub fn active_projector_connections(&self) -> usize {
+        self.active_sessions
+            .lock()
+            .map(|map| {
+                map.values()
+                    .filter(|s| s.display_role == lyrics_core::live::DisplayRole::Projector)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn notify_projector_close(&self) {
+        let _ = self.projector_close_tx.send(());
+    }
+
     pub fn update_live_state(&self, state: LiveState) {
         let _ = self.live_state_tx.send(state);
     }
 
     pub fn update_library(&self, songs: Vec<LibrarySongSnapshot>) {
         let _ = self.library_tx.send(songs);
+    }
+
+    pub fn update_library_root(&self, root: Option<PathBuf>) {
+        if let Ok(mut guard) = self.library_root.lock() {
+            *guard = root;
+        }
     }
 
     pub fn update_users(&self, store: UserStore) {
@@ -286,6 +383,7 @@ impl LiveServerHandle {
     }
 
     fn shutdown_internal(&mut self) {
+        let _ = self.projector_close_tx.send(());
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -457,5 +555,48 @@ mod tests {
             Some("Eigener Datenschutz-Hinweis <Test>"),
         );
         assert!(custom.0.contains("Eigener Datenschutz-Hinweis &lt;Test&gt;"));
+    }
+
+    #[test]
+    fn projector_background_serializes_only_for_projector_role() {
+        let state = LiveState {
+            title: "Morning Song".to_owned(),
+            lines: vec!["Line A".to_owned()],
+            projector_background: Some(lyrics_core::live::ProjectorBackground {
+                image_path: Some("media/worship.jpg".to_owned()),
+                background_color: Some([10, 20, 30]),
+                scrim_opacity: 0.45,
+                text_color: Some([255, 255, 255]),
+                highlight_color: None,
+            }),
+            ..LiveState::default()
+        };
+
+        let projector = routes::serialize_for_role(&state, DisplayRole::Projector)
+            .expect("projector serialization should succeed");
+        assert!(projector.contains("media/worship.jpg"));
+
+        let audience = routes::serialize_for_role(&state, DisplayRole::Audience)
+            .expect("audience serialization should succeed");
+        assert!(!audience.contains("media/worship.jpg"));
+
+        let stream = routes::serialize_for_role(&state, DisplayRole::Stream)
+            .expect("stream serialization should succeed");
+        assert!(!stream.contains("media/worship.jpg"));
+    }
+
+    #[test]
+    fn local_projector_server_binds_loopback_ephemeral_port_and_stops_cleanly() {
+        let handle = LiveServerHandle::start_local_projector(LiveState::default(), None)
+            .expect("local loopback projector server should bind");
+        let addr = handle.bound_addr();
+        assert!(addr.ip().is_loopback());
+        assert_ne!(addr.port(), 0);
+        assert_eq!(
+            handle.local_projector_url(),
+            format!("http://127.0.0.1:{}/projector?local=1", addr.port())
+        );
+        assert_eq!(handle.active_projector_connections(), 0);
+        handle.stop();
     }
 }

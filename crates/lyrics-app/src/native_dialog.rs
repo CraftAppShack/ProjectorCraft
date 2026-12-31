@@ -42,6 +42,17 @@ pub(crate) enum NativeDialogRequest {
         default_file_name: String,
         plugin_id: PluginId,
     },
+    PickBackgroundImage {
+        title: String,
+        filter_name: String,
+        template_id: String,
+    },
+    PickModuleMediaFile {
+        title: String,
+        filter_name: String,
+        extensions: Vec<String>,
+        module_id: String,
+    },
 }
 
 /// Completed result from an OS-native dialog.
@@ -58,6 +69,14 @@ pub(crate) enum NativeDialogOutcome {
     SaveSongAs(Option<PathBuf>),
     ExportFile {
         plugin_id: PluginId,
+        path: Option<PathBuf>,
+    },
+    PickBackgroundImage {
+        template_id: String,
+        path: Option<PathBuf>,
+    },
+    PickModuleMediaFile {
+        module_id: String,
         path: Option<PathBuf>,
     },
 }
@@ -250,6 +269,47 @@ fn spawn_dialog_future(request: NativeDialogRequest, frame: &Frame) -> DialogFut
             Box::pin(async move {
                 NativeDialogOutcome::ExportFile {
                     plugin_id,
+                    path: fut.await.map(|handle| handle.path().to_path_buf()),
+                }
+            })
+        }
+        NativeDialogRequest::PickBackgroundImage {
+            title,
+            filter_name,
+            template_id,
+        } => {
+            let fut = rfd::AsyncFileDialog::new()
+                .set_parent(frame)
+                .set_title(title)
+                .add_filter(
+                    filter_name,
+                    lyrics_core::media::SUPPORTED_IMAGE_EXTENSIONS,
+                )
+                .pick_file();
+            Box::pin(async move {
+                NativeDialogOutcome::PickBackgroundImage {
+                    template_id,
+                    path: fut.await.map(|handle| handle.path().to_path_buf()),
+                }
+            })
+        }
+        NativeDialogRequest::PickModuleMediaFile {
+            title,
+            filter_name,
+            extensions,
+            module_id,
+        } => {
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_parent(frame)
+                .set_title(title);
+            if !extensions.is_empty() {
+                let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+                dialog = dialog.add_filter(&filter_name, &ext_refs);
+            }
+            let fut = dialog.pick_file();
+            Box::pin(async move {
+                NativeDialogOutcome::PickModuleMediaFile {
+                    module_id,
                     path: fut.await.map(|handle| handle.path().to_path_buf()),
                 }
             })

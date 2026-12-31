@@ -1,6 +1,7 @@
 use eframe::egui;
 use lyrics_core::chat::{CHAT_MAX_MESSAGE_CHARS, ChatClientSnapshot, ChatRecipient, ChatRole};
 use lyrics_core::live::LiveSectionSummary;
+use lyrics_core::module::parse_hex_rgb;
 use lyrics_core::plugin::PluginKind;
 
 use crate::app::{
@@ -12,13 +13,107 @@ use crate::theme::ThemeConfig;
 use super::icons::icon_image;
 
 impl ProjectorCraftApp {
+    fn draw_session_switcher_combo(&mut self, ui: &mut egui::Ui, id_salt: &str, width: f32) {
+        let i18n = self.i18n.clone();
+        let active_id = self.active_session_id.clone();
+        let session_list: Vec<(String, String, String, usize)> = self
+            .sessions
+            .iter()
+            .map(|entry| {
+                let name = if entry.session.name.trim().is_empty() {
+                    i18n.t("session-untitled")
+                } else {
+                    entry.session.name.clone()
+                };
+                (
+                    entry.session.id.clone(),
+                    name,
+                    entry.session.date.clone(),
+                    entry.session.playable_count(),
+                )
+            })
+            .collect();
+
+        let selected_label = session_list
+            .iter()
+            .find(|(id, _, _, _)| active_id.as_deref() == Some(id.as_str()))
+            .map(|(_, name, date, count)| {
+                if date.trim().is_empty() {
+                    format!("{name} ({count})")
+                } else {
+                    format!("{name} · {date} ({count})")
+                }
+            })
+            .unwrap_or_else(|| i18n.t("session-default-name"));
+
+        let mut switch_to: Option<String> = None;
+        egui::ComboBox::from_id_salt(id_salt)
+            .width(width)
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                for (id, name, date, count) in &session_list {
+                    let label = if date.trim().is_empty() {
+                        format!("{name} ({count})")
+                    } else {
+                        format!("{name} · {date} ({count})")
+                    };
+                    let selected = active_id.as_deref() == Some(id.as_str());
+                    if ui.selectable_label(selected, label).clicked() && !selected {
+                        switch_to = Some(id.clone());
+                    }
+                }
+            });
+
+        if let Some(target_id) = switch_to {
+            self.select_session(&target_id);
+        }
+    }
+
     pub(crate) fn draw_session_management(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let i18n = self.i18n.clone();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading(i18n.t("session-title"));
-            ui.add_space(12.0);
+            ui.add_space(10.0);
+            self.draw_session_switcher_combo(ui, "playlist_session_selector", 240.0);
+            ui.add_space(4.0);
+            if ui
+                .add(egui::Button::image_and_text(
+                    icon_image("plus", 15.0, theme.text_primary),
+                    i18n.t("session-cmd-new"),
+                ))
+                .clicked()
+            {
+                self.create_new_session(None);
+            }
+            if ui
+                .add(egui::Button::image_and_text(
+                    icon_image("file-plus", 15.0, theme.text_primary),
+                    i18n.t("module-cmd-duplicate"),
+                ))
+                .clicked()
+            {
+                self.duplicate_active_session();
+            }
+            if ui
+                .add(egui::Button::image_and_text(
+                    icon_image("save", 15.0, theme.text_primary),
+                    i18n.t("cmd-save"),
+                ))
+                .clicked()
+            {
+                self.save_active_session();
+            }
+            if ui
+                .add(egui::Button::image_and_text(
+                    icon_image("trash", 15.0, theme.danger),
+                    i18n.t("cmd-delete"),
+                ))
+                .clicked()
+            {
+                self.request_delete_active_session();
+            }
             if ui
                 .add_enabled(
                     !self.playlist_items.is_empty(),
@@ -28,6 +123,7 @@ impl ProjectorCraftApp {
             {
                 self.playlist_items.clear();
                 self.active_playlist_item_id = None;
+                self.mark_session_dirty_and_sync();
             }
         });
         ui.label(
@@ -35,7 +131,76 @@ impl ProjectorCraftApp {
                 .small()
                 .color(theme.text_muted),
         );
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+
+        // Compact session metadata strip (name, optional date, optional notes)
+        let mut meta_changed = false;
+        egui::Frame::new()
+            .fill(theme.panel_fill)
+            .stroke(egui::Stroke::new(1.0, theme.border))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(i18n.t("session-field-name"))
+                            .small()
+                            .color(theme.text_muted),
+                    );
+                    let name_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.session_name_input)
+                            .hint_text(i18n.t("session-field-name-hint"))
+                            .desired_width(210.0),
+                    );
+                    if name_resp.changed() {
+                        meta_changed = true;
+                    }
+                    if name_resp.lost_focus() && self.session_dirty {
+                        self.save_active_session();
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(i18n.t("session-field-date"))
+                            .small()
+                            .color(theme.text_muted),
+                    );
+                    let date_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.session_date_input)
+                            .hint_text("2027-01-03")
+                            .desired_width(115.0),
+                    );
+                    if date_resp.changed() {
+                        meta_changed = true;
+                    }
+                    if date_resp.lost_focus() && self.session_dirty {
+                        self.save_active_session();
+                    }
+
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new(i18n.t("session-field-notes"))
+                            .small()
+                            .color(theme.text_muted),
+                    );
+                    let notes_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.session_notes_input)
+                            .hint_text(i18n.t("session-field-notes-hint"))
+                            .desired_width(220.0),
+                    );
+                    if notes_resp.changed() {
+                        meta_changed = true;
+                    }
+                    if notes_resp.lost_focus() && self.session_dirty {
+                        self.save_active_session();
+                    }
+                });
+            });
+        if meta_changed {
+            self.session_dirty = true;
+        }
+        ui.add_space(10.0);
 
         self.draw_playlist_drop_list(ui, false);
     }
@@ -53,7 +218,9 @@ impl ProjectorCraftApp {
 
         ui.horizontal_wrapped(|ui| {
             ui.heading(i18n.t("live-title"));
-            ui.add_space(12.0);
+            ui.add_space(8.0);
+            self.draw_session_switcher_combo(ui, "live_session_selector", 200.0);
+            ui.add_space(8.0);
             if ui.button(i18n.t("cmd-previous")).clicked() {
                 prev_clicked = true;
             }
@@ -128,18 +295,112 @@ impl ProjectorCraftApp {
         let theme = self.theme.clone();
         let i18n = self.i18n.clone();
 
-        ui.horizontal(|ui| {
+        let playable_count = self
+            .playlist_items
+            .iter()
+            .filter(|item| item.kind.is_playable())
+            .count();
+
+        let mut add_group_title: Option<(String, Option<String>, bool)> = None;
+        let template_choices: Vec<(String, String, [u8; 3], bool)> = self
+            .group_templates
+            .iter()
+            .map(|entry| {
+                (
+                    entry.template.id.clone(),
+                    entry.template.name.clone(),
+                    parse_hex_rgb(&entry.template.header_color, [59, 130, 246]),
+                    entry
+                        .template
+                        .background_image
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty()),
+                )
+            })
+            .collect();
+
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new(i18n.t("mode-session"))
                     .strong()
                     .size(15.0),
             );
+            if playable_count > 0 {
+                ui.label(
+                    egui::RichText::new(format!("({playable_count})"))
+                        .small()
+                        .color(theme.text_muted),
+                );
+            }
             ui.label(
                 egui::RichText::new(i18n.t("live-playlist-drop-hint"))
                     .small()
                     .color(theme.text_muted),
             );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button(
+                    egui::RichText::new(format!("+ {}", i18n.t("playlist-add-group"))).small(),
+                    |ui| {
+                        if !template_choices.is_empty() {
+                            ui.label(
+                                egui::RichText::new(i18n.t("group-templates-section-title"))
+                                    .small()
+                                    .strong()
+                                    .color(theme.text_muted),
+                            );
+                            for (tpl_id, tpl_name, swatch_rgb, has_image) in &template_choices {
+                                let label = if *has_image {
+                                    format!("■ {tpl_name} 🖼")
+                                } else {
+                                    format!("■ {tpl_name}")
+                                };
+                                let color = egui::Color32::from_rgb(
+                                    swatch_rgb[0],
+                                    swatch_rgb[1],
+                                    swatch_rgb[2],
+                                );
+                                if ui
+                                    .button(egui::RichText::new(label).color(color))
+                                    .clicked()
+                                {
+                                    add_group_title =
+                                        Some((tpl_name.clone(), Some(tpl_id.clone()), false));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                        }
+                        for preset_key in [
+                            "playlist-group-preset-intro",
+                            "playlist-group-preset-worship",
+                            "playlist-group-preset-message",
+                            "playlist-group-preset-announcements",
+                            "playlist-group-preset-outro",
+                        ] {
+                            let label = i18n.t(preset_key);
+                            if ui.button(&label).clicked() {
+                                add_group_title = Some((label, None, false));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button(i18n.t("playlist-group-custom")).clicked() {
+                            add_group_title =
+                                Some((i18n.t("playlist-group-default-name"), None, true));
+                            ui.close();
+                        }
+                    },
+                );
+            });
         });
+        if let Some((title, template_id, start_editing)) = add_group_title {
+            let new_id = self.add_playlist_group_header(title.clone(), template_id);
+            if start_editing {
+                self.editing_playlist_group_id = Some(new_id);
+                self.editing_playlist_group_text = title;
+            }
+        }
         ui.add_space(6.0);
 
         let is_dragging_valid = egui::DragAndDrop::payload::<SidebarDragPayload>(ui.ctx())
@@ -159,9 +420,17 @@ impl ProjectorCraftApp {
         let mut reorder_pair: Option<(usize, usize)> = None;
         let mut activate_id: Option<usize> = None;
         let mut remove_id: Option<usize> = None;
+        let mut toggle_collapse_id: Option<usize> = None;
+        let mut start_rename_group: Option<(usize, String)> = None;
+        let mut commit_rename_group: Option<(usize, String)> = None;
+        let mut cancel_rename_group = false;
+        let mut set_group_template: Option<(usize, Option<String>)> = None;
 
         let items = self.playlist_items.clone();
         let active_id = self.active_playlist_item_id;
+        let rename_tooltip = i18n.t("playlist-group-rename-tooltip");
+        let no_template_label = i18n.t("playlist-group-template-none");
+        let template_tooltip = i18n.t("playlist-group-template-tooltip");
 
         let frame = egui::Frame::new()
             .fill(theme.panel_fill)
@@ -178,7 +447,7 @@ impl ProjectorCraftApp {
 
         let has_live_slides = activate_on_click && !self.live_state.sections.is_empty();
         let min_list_height = if has_live_slides { 96.0 } else { 150.0 };
-        let max_scroll_height = if has_live_slides { 190.0 } else { 320.0 };
+        let max_scroll_height = if has_live_slides { 220.0 } else { 380.0 };
 
         let drop_zone = ui.dnd_drop_zone::<SidebarDragPayload, _>(frame, |ui| {
             ui.set_width(ui.available_width());
@@ -201,115 +470,406 @@ impl ProjectorCraftApp {
                 .max_height(max_scroll_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let mut in_group = false;
+                    let mut current_group_collapsed = false;
+                    let mut playable_number: usize = 0;
+
                     for (index, item) in items.iter().enumerate() {
-                        let is_active = active_id == Some(item.id);
-                        let icon = match item.kind {
-                            PlaylistItemKind::Song { .. } => "list-music",
-                            PlaylistItemKind::ContentModule { .. } => "layout-grid",
-                        };
+                        match &item.kind {
+                            PlaylistItemKind::GroupHeader {
+                                collapsed,
+                                template_id,
+                            } => {
+                                let collapsed = *collapsed;
+                                in_group = true;
+                                current_group_collapsed = collapsed;
+                                let group_child_count = items[index + 1..]
+                                    .iter()
+                                    .take_while(|next| next.kind.is_playable())
+                                    .count();
 
-                        let row_width = ui.available_width();
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(row_width, 34.0),
-                            egui::Sense::click_and_drag(),
-                        );
-                        let fill = if is_active {
-                            theme.selection_fill
-                        } else if response.hovered() {
-                            theme.hover_fill
-                        } else {
-                            theme.worksheet_fill
-                        };
-                        ui.painter().rect_filled(rect, 4.0, fill);
-                        ui.painter().rect_stroke(
-                            rect,
-                            4.0,
-                            egui::Stroke::new(
-                                1.0,
-                                if is_active || response.hovered() {
-                                    theme.accent
-                                } else {
-                                    theme.border
-                                },
-                            ),
-                            egui::StrokeKind::Inside,
-                        );
-                        if response.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
+                                let linked_tpl = template_id.as_deref().and_then(|tid| {
+                                    template_choices.iter().find(|(id, _, _, _)| id == tid)
+                                });
+                                let accent_color = linked_tpl
+                                    .map(|(_, _, rgb, _)| {
+                                        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                                    })
+                                    .unwrap_or(theme.accent);
 
-                        if response.drag_started() {
-                            egui::DragAndDrop::set_payload(
-                                ui.ctx(),
-                                SidebarDragPayload::PlaylistReorder(index),
-                            );
-                        }
-                        if response.hovered()
-                            && ui.input(|input| input.pointer.any_released())
-                        {
-                            if let Some(payload) =
-                                egui::DragAndDrop::payload::<SidebarDragPayload>(ui.ctx())
-                            {
-                                if let SidebarDragPayload::PlaylistReorder(from) = *payload {
-                                    reorder_pair = Some((from, index));
+                                if index > 0 {
+                                    ui.add_space(4.0);
                                 }
-                            }
-                        }
 
-                        let mut clicked_remove = false;
-                        let mut child = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(rect.shrink2(egui::vec2(8.0, 2.0)))
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        );
-                        child.horizontal_centered(|ui| {
-                            ui.label(egui::RichText::new("⋮").small().color(theme.text_muted));
-                            ui.label(
-                                egui::RichText::new(format!("{}.", index + 1))
-                                    .small()
-                                    .color(theme.text_muted),
-                            );
-                            ui.add(icon_image(icon, 15.0, theme.accent));
-                            let mut text = egui::RichText::new(&item.title).color(theme.text_primary);
-                            if is_active {
-                                text = text.strong();
-                            }
-                            ui.add(egui::Label::new(text).truncate().selectable(false));
+                                let row_width = ui.available_width();
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(row_width, 28.0),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let header_fill = if response.hovered() {
+                                    theme.hover_fill
+                                } else {
+                                    theme.selection_fill.gamma_multiply(0.55)
+                                };
+                                ui.painter().rect_filled(rect, 4.0, header_fill);
+                                // Left accent bar (uses linked GroupTemplate header_color)
+                                let bar_rect = egui::Rect::from_min_size(
+                                    rect.min,
+                                    egui::vec2(3.5, rect.height()),
+                                );
+                                ui.painter().rect_filled(bar_rect, 2.0, accent_color);
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                                if response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                                }
+                                if response.drag_started() {
+                                    egui::DragAndDrop::set_payload(
+                                        ui.ctx(),
+                                        SidebarDragPayload::PlaylistReorder(index),
+                                    );
+                                }
+                                if response.hovered()
+                                    && ui.input(|input| input.pointer.any_released())
+                                {
+                                    if let Some(payload) =
+                                        egui::DragAndDrop::payload::<SidebarDragPayload>(ui.ctx())
+                                    {
+                                        if let SidebarDragPayload::PlaylistReorder(from) = *payload
+                                        {
+                                            reorder_pair = Some((from, index));
+                                        }
+                                    }
+                                }
+
+                                let is_editing = self.editing_playlist_group_id == Some(item.id);
+                                let mut clicked_remove = false;
+                                let mut clicked_collapse = false;
+                                let mut clicked_edit = false;
+
+                                let mut child = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(egui::Rect::from_min_max(
+                                            egui::pos2(rect.left() + 8.0, rect.top() + 2.0),
+                                            egui::pos2(rect.right() - 6.0, rect.bottom() - 2.0),
+                                        ))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                child.horizontal_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("⋮").small().color(theme.text_muted),
+                                    );
+                                    let chevron = if collapsed { "▸" } else { "▾" };
                                     if ui
                                         .add(
-                                            egui::Button::image(icon_image(
-                                                "x",
-                                                13.0,
-                                                theme.text_muted,
-                                            ))
+                                            egui::Button::new(
+                                                egui::RichText::new(chevron)
+                                                    .small()
+                                                    .color(theme.accent),
+                                            )
                                             .frame_when_inactive(false),
                                         )
                                         .clicked()
                                     {
-                                        clicked_remove = true;
+                                        clicked_collapse = true;
                                     }
-                                },
-                            );
-                        });
 
-                        if clicked_remove {
-                            remove_id = Some(item.id);
-                        } else if activate_on_click
-                            && (response.clicked() || response.double_clicked())
-                        {
-                            activate_id = Some(item.id);
+                                    if is_editing {
+                                        let edit_resp = ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.editing_playlist_group_text,
+                                            )
+                                            .desired_width(180.0),
+                                        );
+                                        if !edit_resp.has_focus() && !edit_resp.lost_focus() {
+                                            edit_resp.request_focus();
+                                        }
+                                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                            cancel_rename_group = true;
+                                        } else if (edit_resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                            || edit_resp.lost_focus()
+                                        {
+                                            commit_rename_group = Some((
+                                                item.id,
+                                                self.editing_playlist_group_text.clone(),
+                                            ));
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&item.title)
+                                                    .strong()
+                                                    .color(theme.accent),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                        if collapsed && group_child_count > 0 {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "({group_child_count})"
+                                                ))
+                                                .small()
+                                                .color(theme.text_muted),
+                                            );
+                                        }
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::image(icon_image(
+                                                        "x",
+                                                        13.0,
+                                                        theme.text_muted,
+                                                    ))
+                                                    .frame_when_inactive(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                clicked_remove = true;
+                                            }
+                                            if !is_editing
+                                                && ui
+                                                    .add(
+                                                        egui::Button::image(icon_image(
+                                                            "square-pen",
+                                                            13.0,
+                                                            theme.text_muted,
+                                                        ))
+                                                        .frame_when_inactive(false),
+                                                    )
+                                                    .on_hover_text(&rename_tooltip)
+                                                    .clicked()
+                                            {
+                                                clicked_edit = true;
+                                            }
+                                            if !is_editing {
+                                                let badge_text = match linked_tpl {
+                                                    Some((_, name, _, true)) => {
+                                                        format!("🖼 {name}")
+                                                    }
+                                                    Some((_, name, _, false)) => name.clone(),
+                                                    None => no_template_label.clone(),
+                                                };
+                                                ui.menu_button(
+                                                    egui::RichText::new(badge_text)
+                                                        .small()
+                                                        .color(if linked_tpl.is_some() {
+                                                            accent_color
+                                                        } else {
+                                                            theme.text_muted
+                                                        }),
+                                                    |ui| {
+                                                        if ui
+                                                            .selectable_label(
+                                                                template_id.is_none(),
+                                                                &no_template_label,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            set_group_template =
+                                                                Some((item.id, None));
+                                                            ui.close();
+                                                        }
+                                                        if !template_choices.is_empty() {
+                                                            ui.separator();
+                                                        }
+                                                        for (tid, tname, rgb, has_img) in
+                                                            &template_choices
+                                                        {
+                                                            let is_sel = template_id.as_deref()
+                                                                == Some(tid.as_str());
+                                                            let label = if *has_img {
+                                                                format!("■ {tname} 🖼")
+                                                            } else {
+                                                                format!("■ {tname}")
+                                                            };
+                                                            let col = egui::Color32::from_rgb(
+                                                                rgb[0], rgb[1], rgb[2],
+                                                            );
+                                                            if ui
+                                                                .selectable_label(
+                                                                    is_sel,
+                                                                    egui::RichText::new(label)
+                                                                        .color(col),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                set_group_template = Some((
+                                                                    item.id,
+                                                                    Some(tid.clone()),
+                                                                ));
+                                                                ui.close();
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                                .response
+                                                .on_hover_text(&template_tooltip);
+                                            }
+                                        },
+                                    );
+                                });
+
+                                if clicked_remove {
+                                    remove_id = Some(item.id);
+                                } else if clicked_collapse {
+                                    toggle_collapse_id = Some(item.id);
+                                } else if clicked_edit || (!is_editing && response.double_clicked())
+                                {
+                                    start_rename_group = Some((item.id, item.title.clone()));
+                                }
+                                ui.add_space(4.0);
+                            }
+                            PlaylistItemKind::Song { .. }
+                            | PlaylistItemKind::ContentModule { .. } => {
+                                playable_number += 1;
+                                if current_group_collapsed {
+                                    continue;
+                                }
+
+                                let is_active = active_id == Some(item.id);
+                                let icon = match item.kind {
+                                    PlaylistItemKind::Song { .. } => "list-music",
+                                    PlaylistItemKind::ContentModule { .. } => "layout-grid",
+                                    PlaylistItemKind::GroupHeader { .. } => unreachable!(),
+                                };
+                                let indent = if in_group { 14.0 } else { 0.0 };
+                                let row_width = ui.available_width();
+                                let (full_rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(row_width, 34.0),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let rect = egui::Rect::from_min_max(
+                                    egui::pos2(full_rect.left() + indent, full_rect.top()),
+                                    full_rect.max,
+                                );
+                                let fill = if is_active {
+                                    theme.selection_fill
+                                } else if response.hovered() {
+                                    theme.hover_fill
+                                } else {
+                                    theme.worksheet_fill
+                                };
+                                ui.painter().rect_filled(rect, 4.0, fill);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    4.0,
+                                    egui::Stroke::new(
+                                        1.0,
+                                        if is_active || response.hovered() {
+                                            theme.accent
+                                        } else {
+                                            theme.border
+                                        },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+
+                                if response.drag_started() {
+                                    egui::DragAndDrop::set_payload(
+                                        ui.ctx(),
+                                        SidebarDragPayload::PlaylistReorder(index),
+                                    );
+                                }
+                                if response.hovered()
+                                    && ui.input(|input| input.pointer.any_released())
+                                {
+                                    if let Some(payload) =
+                                        egui::DragAndDrop::payload::<SidebarDragPayload>(ui.ctx())
+                                    {
+                                        if let SidebarDragPayload::PlaylistReorder(from) = *payload
+                                        {
+                                            reorder_pair = Some((from, index));
+                                        }
+                                    }
+                                }
+
+                                let mut clicked_remove = false;
+                                let mut child = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(rect.shrink2(egui::vec2(8.0, 2.0)))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                child.horizontal_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("⋮").small().color(theme.text_muted),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(format!("{playable_number}."))
+                                            .small()
+                                            .color(theme.text_muted),
+                                    );
+                                    ui.add(icon_image(icon, 15.0, theme.accent));
+                                    let mut text = egui::RichText::new(&item.title)
+                                        .color(theme.text_primary);
+                                    if is_active {
+                                        text = text.strong();
+                                    }
+                                    ui.add(egui::Label::new(text).truncate().selectable(false));
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::image(icon_image(
+                                                        "x",
+                                                        13.0,
+                                                        theme.text_muted,
+                                                    ))
+                                                    .frame_when_inactive(false),
+                                                )
+                                                .clicked()
+                                            {
+                                                clicked_remove = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                if clicked_remove {
+                                    remove_id = Some(item.id);
+                                } else if activate_on_click
+                                    && (response.clicked() || response.double_clicked())
+                                {
+                                    activate_id = Some(item.id);
+                                }
+                                ui.add_space(4.0);
+                            }
                         }
-                        ui.add_space(4.0);
                     }
                 });
         });
 
         if let Some(payload) = drop_zone.1 {
             drop_payload = Some((*payload).clone());
+        }
+
+        if cancel_rename_group {
+            self.editing_playlist_group_id = None;
+            self.editing_playlist_group_text.clear();
+        } else if let Some((id, new_title)) = commit_rename_group {
+            self.rename_playlist_group_header(id, &new_title);
+            self.editing_playlist_group_id = None;
+            self.editing_playlist_group_text.clear();
+        } else if let Some((id, current_title)) = start_rename_group {
+            self.editing_playlist_group_id = Some(id);
+            self.editing_playlist_group_text = current_title;
+        }
+
+        if let Some((group_id, tpl_id)) = set_group_template {
+            self.set_playlist_group_template(group_id, tpl_id);
+        }
+
+        if let Some(id) = toggle_collapse_id {
+            self.toggle_playlist_group_collapsed(id);
         }
 
         if let Some((from, to)) = reorder_pair {
@@ -339,6 +899,12 @@ impl ProjectorCraftApp {
             if self.active_playlist_item_id == Some(id) {
                 self.active_playlist_item_id = None;
             }
+            if self.editing_playlist_group_id == Some(id) {
+                self.editing_playlist_group_id = None;
+                self.editing_playlist_group_text.clear();
+            }
+            self.mark_session_dirty_and_sync();
+            self.refresh_active_item_background();
         } else if let Some(id) = activate_id {
             self.activate_playlist_item(id);
         }
@@ -596,8 +1162,9 @@ impl ProjectorCraftApp {
             });
 
         let dropzone_inner_h = (section_height - 54.0).max(76.0);
-        let dropzone_inner_w = (panel_width - 22.0).max(120.0);
 
+        // Keep frame stroke width constant (1.0) so dragging never changes layout dimensions;
+        // draw the thicker drag highlight border with `StrokeKind::Inside` afterward.
         let frame = egui::Frame::new()
             .fill(if is_dragging_addon {
                 theme.selection_fill
@@ -605,7 +1172,7 @@ impl ProjectorCraftApp {
                 theme.worksheet_fill
             })
             .stroke(egui::Stroke::new(
-                if is_dragging_addon { 2.0 } else { 1.0 },
+                1.0,
                 if is_dragging_addon {
                     theme.accent
                 } else {
@@ -616,9 +1183,13 @@ impl ProjectorCraftApp {
             .inner_margin(10.0);
 
         let mut toggle_id: Option<usize> = None;
+        let mut commit_id: Option<usize> = None;
         let mut remove_id: Option<usize> = None;
-        let mut text_updated = false;
         let mut dropped_addon: Option<String> = None;
+        let show_tooltip = i18n.t("live-overlay-show-tooltip");
+        let hide_tooltip = i18n.t("live-overlay-hide-tooltip");
+        let update_label = i18n.t("live-overlay-update");
+        let update_tooltip = i18n.t("live-overlay-update-tooltip");
 
         let preset_meta: Vec<(String, String, bool)> = self
             .modules
@@ -633,7 +1204,8 @@ impl ProjectorCraftApp {
             .collect();
 
         let drop_zone = ui.dnd_drop_zone::<SidebarDragPayload, _>(frame, |ui| {
-            ui.set_min_width(dropzone_inner_w);
+            let dropzone_inner_w = ui.available_width().max(100.0);
+            ui.set_width(dropzone_inner_w);
             ui.set_max_width(dropzone_inner_w);
             ui.set_min_height(dropzone_inner_h);
             ui.set_max_height(dropzone_inner_h);
@@ -676,6 +1248,8 @@ impl ProjectorCraftApp {
                             .map(|(_, name, allow)| (name.clone(), *allow))
                             .unwrap_or_else(|| (i18n.t("module-untitled"), false));
 
+                        let has_pending_edit = item.active && item.draft_text != item.live_text;
+
                         egui::Frame::new()
                             .fill(if item.active {
                                 theme.selection_fill
@@ -683,7 +1257,7 @@ impl ProjectorCraftApp {
                                 theme.panel_fill
                             })
                             .stroke(egui::Stroke::new(
-                                if item.active { 1.5 } else { 1.0 },
+                                1.0,
                                 if item.active {
                                     theme.accent
                                 } else {
@@ -693,19 +1267,34 @@ impl ProjectorCraftApp {
                             .corner_radius(5.0)
                             .inner_margin(6.0)
                             .show(ui, |ui| {
-                                let card_w = (dropzone_inner_w - 16.0).max(100.0);
-                                ui.set_min_width(card_w);
+                                let card_w = (dropzone_inner_w - 20.0).max(88.0);
+                                ui.set_width(card_w);
                                 ui.set_max_width(card_w);
                                 ui.horizontal(|ui| {
-                                    let toggle_label = if item.active {
-                                        i18n.t("live-overlay-stop")
+                                    let eye_icon = if item.active { "eye" } else { "eye-off" };
+                                    let eye_tint = if item.active {
+                                        theme.accent
                                     } else {
-                                        i18n.t("live-overlay-start")
+                                        theme.text_muted
                                     };
-                                    if ui
-                                        .selectable_label(item.active, toggle_label)
-                                        .clicked()
-                                    {
+                                    let eye_tip = if item.active {
+                                        &hide_tooltip
+                                    } else {
+                                        &show_tooltip
+                                    };
+                                    let eye_resp = ui
+                                        .add(
+                                            egui::Button::image(icon_image(
+                                                eye_icon, 16.0, eye_tint,
+                                            ))
+                                            .selected(item.active)
+                                            .small(),
+                                        )
+                                        .on_hover_text(eye_tip);
+                                    if eye_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if eye_resp.clicked() {
                                         toggle_id = Some(item.id);
                                     }
                                     ui.add(
@@ -734,20 +1323,45 @@ impl ProjectorCraftApp {
                                     );
                                 });
 
-                                // Minimalist live text override ONLY when explicitly enabled in the preset
+                                // Minimalist draft text override ONLY when explicitly enabled in the preset.
+                                // Edits stay local until the technician clicks Update (or shows the overlay),
+                                // so the audience never watches live typing.
                                 if allow_override {
                                     ui.add_space(4.0);
-                                    if ui
-                                        .add(
-                                            egui::TextEdit::singleline(&mut item.live_text)
-                                                .hint_text(i18n.t("live-overlay-text-hint"))
-                                                .desired_width(card_w),
-                                        )
-                                        .changed()
-                                    {
-                                        if item.active {
-                                            text_updated = true;
-                                        }
+                                    let edit_resp = ui.add(
+                                        egui::TextEdit::singleline(&mut item.draft_text)
+                                            .hint_text(i18n.t("live-overlay-text-hint"))
+                                            .desired_width(card_w),
+                                    );
+                                    let submitted_enter = item.active
+                                        && edit_resp.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if submitted_enter && item.draft_text != item.live_text {
+                                        commit_id = Some(item.id);
+                                    }
+                                    if has_pending_edit {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let btn = ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(&update_label)
+                                                            .small()
+                                                            .strong()
+                                                            .color(theme.accent),
+                                                    )
+                                                    .fill(theme.panel_fill)
+                                                    .stroke(egui::Stroke::new(1.0, theme.accent)),
+                                                )
+                                                .on_hover_text(&update_tooltip);
+                                            if btn.hovered() {
+                                                ui.ctx()
+                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if btn.clicked() {
+                                                commit_id = Some(item.id);
+                                            }
+                                        });
                                     }
                                 }
                             });
@@ -755,6 +1369,16 @@ impl ProjectorCraftApp {
                     }
                 });
         });
+
+        // Paint a crisp inside highlight border while dragging an addon without altering layout size.
+        if is_dragging_addon {
+            ui.painter().rect_stroke(
+                drop_zone.0.response.rect,
+                6.0,
+                egui::Stroke::new(2.0, theme.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         if let Some(payload) = drop_zone.1 {
             if let SidebarDragPayload::Module {
@@ -787,8 +1411,8 @@ impl ProjectorCraftApp {
             self.remove_overlay_item(id);
         } else if let Some(id) = toggle_id {
             self.toggle_overlay_item(id);
-        } else if text_updated {
-            self.sync_active_overlays_to_live();
+        } else if let Some(id) = commit_id {
+            self.commit_overlay_draft_text(id);
         }
     }
 
@@ -1551,5 +2175,80 @@ mod tests {
             (rects[4].top() - rects[5].top()).abs() < 0.5,
             "cards on row 1 must share exact top"
         );
+    }
+
+    #[test]
+    fn overlay_channel_width_stays_constant_while_dragging_addon() {
+        let ctx = egui::Context::default();
+        let theme = ThemeConfig::light();
+        let mut widths = Vec::new();
+
+        for frame_idx in 0..16 {
+            let mut panel_w = 0.0;
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw_input, |ui| {
+                if frame_idx >= 4 {
+                    egui::DragAndDrop::set_payload(
+                        ui.ctx(),
+                        SidebarDragPayload::Module {
+                            module_id: "m1".to_owned(),
+                            name: "Eilmeldung".to_owned(),
+                            kind: PluginKind::DisplayAddon,
+                        },
+                    );
+                }
+                let resp = egui::Panel::right("test_live_overlay_panel")
+                    .resizable(true)
+                    .default_size(290.0)
+                    .min_size(230.0)
+                    .max_size(520.0)
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .fill(theme.sidebar_fill)
+                            .stroke(egui::Stroke::new(1.0, theme.border))
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                let frame = egui::Frame::new()
+                                    .fill(theme.worksheet_fill)
+                                    .stroke(egui::Stroke::new(1.0, theme.border))
+                                    .corner_radius(6.0)
+                                    .inner_margin(10.0);
+                                let drop_zone =
+                                    ui.dnd_drop_zone::<SidebarDragPayload, _>(frame, |ui| {
+                                        let inner_w = ui.available_width().max(100.0);
+                                        ui.set_width(inner_w);
+                                        ui.set_max_width(inner_w);
+                                        ui.label("Drop zone");
+                                    });
+                                if frame_idx >= 4 {
+                                    ui.painter().rect_stroke(
+                                        drop_zone.0.response.rect,
+                                        6.0,
+                                        egui::Stroke::new(2.0, theme.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            });
+                    });
+                panel_w = resp.response.rect.width();
+                egui::CentralPanel::default().show(ui, |_| {});
+            });
+            output.textures_delta.clear();
+            widths.push(panel_w);
+        }
+
+        let baseline = widths[3];
+        for (i, w) in widths.iter().enumerate().skip(4) {
+            assert!(
+                (*w - baseline).abs() < 1.0,
+                "overlay panel width drifted while dragging on frame {i}: baseline={baseline}, got={w} ({widths:?})"
+            );
+        }
     }
 }

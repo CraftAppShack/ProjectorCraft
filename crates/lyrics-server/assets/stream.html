@@ -5,11 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ProjectorCraft — Stream Overlay</title>
 <style>
+  :root {
+    --fg: #ffffff;
+    --outline-stroke: 0px transparent;
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    background: #10141c; color: #ffffff;
+    background: #10141c; color: var(--fg);
   }
   body.transparent { background: transparent !important; }
   .wrap {
@@ -30,6 +34,8 @@
   .line {
     margin: .14em 0; font-size: clamp(1.4rem, 3.2vw, 2.5rem); font-weight: 700; line-height: 1.28;
     text-shadow: 0 2px 6px rgba(0,0,0,0.85), 0 0 2px rgba(0,0,0,0.95);
+    paint-order: stroke fill;
+    -webkit-text-stroke: var(--outline-stroke);
   }
   .meta {
     margin-top: .35rem; font-size: .85rem; opacity: .82;
@@ -56,7 +62,28 @@
   const linesBox = document.getElementById('linesBox');
   const metaBox = document.getElementById('metaBox');
 
+  function rgbCss(rgb, fallback) {
+    if (Array.isArray(rgb) && rgb.length === 3) {
+      return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+    }
+    return fallback;
+  }
+
+  function applyStyle(style) {
+    const root = document.documentElement.style;
+    if (!style) return;
+    root.setProperty('--fg', rgbCss(style.lyrics_color, '#ffffff'));
+    if (style.text_outline_enabled && typeof style.text_outline_width === 'number' && style.text_outline_width > 0) {
+      const w = Math.min(12, Math.max(1, style.text_outline_width * 2)).toFixed(1);
+      const col = rgbCss(style.text_outline_color, '#000000');
+      root.setProperty('--outline-stroke', `${w}px ${col}`);
+    } else {
+      root.setProperty('--outline-stroke', '0px transparent');
+    }
+  }
+
   function render(state) {
+    applyStyle(state.presentation_style);
     linesBox.innerHTML = '';
     const lines = (!state.blackout && !state.clear_text && Array.isArray(state.lines)) ? state.lines.slice(0, 4) : [];
     const hasOverlay = !state.blackout && state.stage_overlay;

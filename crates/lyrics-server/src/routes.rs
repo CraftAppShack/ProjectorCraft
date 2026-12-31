@@ -12,6 +12,7 @@ use lyrics_core::chat::{
     ChatRecipient, ChatRole, TELEPROMPTER_DISPLAY_NAME, TELEPROMPTER_USER_ID,
 };
 use lyrics_core::live::{DisplayRole, LiveState, QueueProposal};
+use lyrics_core::media::{media_dir, media_mime_type, validate_media_filename};
 use lyrics_core::model::CURRENT_SCHEMA_VERSION;
 use serde::Deserialize;
 use serde_json::json;
@@ -134,6 +135,7 @@ pub(crate) fn build_router(state: ServerSharedState) -> Router {
 
     let projector_ws_router = Router::new()
         .route("/ws/projector", get(ws_projector))
+        .route("/media/{filename}", get(serve_media_file))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_projector_ws_if_enabled,
@@ -155,6 +157,18 @@ pub(crate) fn build_router(state: ServerSharedState) -> Router {
         .merge(prompter_page_router)
         .merge(prompter_ws_router)
         .nest("/api", api_router)
+        .with_state(state)
+}
+
+/// Minimal passwordless router used exclusively by the loopback-only (`127.0.0.1:0`)
+/// local Beamer surface on the same presentation machine.
+/// Exposes ONLY `/projector`, `/ws/projector`, and `/media/{filename}` (no auth, no API, no chat).
+pub(crate) fn build_local_projector_router(state: ServerSharedState) -> Router {
+    Router::new()
+        .route("/", get(|| async { Redirect::temporary("/projector?local=1") }))
+        .route("/projector", get(serve_projector))
+        .route("/ws/projector", get(ws_projector))
+        .route("/media/{filename}", get(serve_media_file))
         .with_state(state)
 }
 
@@ -196,6 +210,93 @@ async fn serve_stream() -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+async fn serve_media_file(
+    State(state): State<ServerSharedState>,
+    headers: HeaderMap,
+    Path(filename): Path<String>,
+) -> Response {
+    let Some(valid_name) = validate_media_filename(&filename) else {
+        return (StatusCode::BAD_REQUEST, "invalid media filename").into_response();
+    };
+    let Some(mime) = media_mime_type(valid_name) else {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported media type").into_response();
+    };
+    let root = state
+        .library_root
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let Some(library_root) = root else {
+        return (StatusCode::NOT_FOUND, "library not loaded").into_response();
+    };
+    let full_path = media_dir(&library_root).join(valid_name);
+    let read_result = tokio::task::spawn_blocking(move || std::fs::read(&full_path)).await;
+    match read_result {
+        Ok(Ok(bytes)) => {
+            let total = bytes.len();
+            if let Some(range_header) = headers
+                .get(header::RANGE)
+                .and_then(|val| val.to_str().ok())
+            {
+                if let Some((start, end)) = parse_byte_range(range_header, total) {
+                    let slice = bytes[start..=end].to_vec();
+                    let mut response = (StatusCode::PARTIAL_CONTENT, slice).into_response();
+                    let resp_headers = response.headers_mut();
+                    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+                    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                    if let Ok(val) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                    {
+                        resp_headers.insert(header::CONTENT_RANGE, val);
+                    }
+                    resp_headers.insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=3600"),
+                    );
+                    return response;
+                }
+            }
+
+            let mut response = bytes.into_response();
+            let resp_headers = response.headers_mut();
+            resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=3600"),
+            );
+            response
+        }
+        _ => (StatusCode::NOT_FOUND, "media file not found").into_response(),
+    }
+}
+
+fn parse_byte_range(header_val: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first.split_once('-')?;
+    if start_str.is_empty() {
+        let suffix: usize = end_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: usize = start_str.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_str.trim().is_empty() {
+        total - 1
+    } else {
+        end_str.trim().parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
 }
 
 async fn list_songs(State(state): State<ServerSharedState>) -> Response {
@@ -487,6 +588,7 @@ async fn handle_ws_connection(
     };
 
     let mut chat_rx = chat_ctx.as_ref().map(|_| state.chat_events_tx.subscribe());
+    let mut close_rx = (role == DisplayRole::Projector).then(|| state.projector_close_tx.subscribe());
 
     // Push initial filtered chat snapshot immediately to chat-capable clients.
     if let Some(ctx) = &chat_ctx {
@@ -506,6 +608,13 @@ async fn handle_ws_connection(
 
     loop {
         tokio::select! {
+            _ = recv_close_signal(&mut close_rx), if close_rx.is_some() => {
+                let _ = socket
+                    .send(Message::Text(r#"{"event":"close_window"}"#.to_owned().into()))
+                    .await;
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
             changed = rx.changed() => {
                 if changed.is_err() {
                     break;
@@ -607,6 +716,15 @@ async fn recv_chat_event(
     match rx.as_mut() {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+async fn recv_close_signal(rx: &mut Option<broadcast::Receiver<()>>) {
+    match rx.as_mut() {
+        Some(receiver) => {
+            let _ = receiver.recv().await;
+        }
+        None => std::future::pending::<()>().await,
     }
 }
 

@@ -106,6 +106,9 @@ pub(crate) struct PresentationStyle {
     pub(crate) highlight_color: [u8; 3],
     pub(crate) lyrics_font_size: f32,
     pub(crate) chord_font_size: f32,
+    pub(crate) text_outline_enabled: bool,
+    pub(crate) text_outline_color: [u8; 3],
+    pub(crate) text_outline_width: f32,
     pub(crate) layout_mode: DisplayLayoutMode,
     /// Maximum lyric lines per slide (`0` = unlimited / full section).
     pub(crate) max_lines_per_slide: usize,
@@ -129,6 +132,9 @@ impl PresentationStyle {
             highlight_color: [46, 189, 255],
             lyrics_font_size: 16.0,
             chord_font_size: 13.5,
+            text_outline_enabled: false,
+            text_outline_color: [255, 255, 255],
+            text_outline_width: 2.0,
             layout_mode: DisplayLayoutMode::FullPage,
             max_lines_per_slide: 0,
             display_languages: Vec::new(),
@@ -144,6 +150,9 @@ impl PresentationStyle {
             highlight_color: [46, 189, 255],
             lyrics_font_size: 16.0,
             chord_font_size: 13.5,
+            text_outline_enabled: false,
+            text_outline_color: [0, 0, 0],
+            text_outline_width: 2.0,
             layout_mode: DisplayLayoutMode::FullPage,
             max_lines_per_slide: 0,
             display_languages: Vec::new(),
@@ -199,6 +208,7 @@ impl PresentationStyle {
         self.lyrics_color = preset.lyrics_color;
         self.chord_color = preset.chord_color;
         self.highlight_color = preset.highlight_color;
+        self.text_outline_color = preset.text_outline_color;
     }
 
     pub(crate) fn color32(rgb: [u8; 3]) -> egui::Color32 {
@@ -239,6 +249,7 @@ pub(crate) struct AppSettings {
     pub(crate) plugin_states: HashMap<String, bool>,
     pub(crate) plugin_routing: HashMap<String, Vec<DisplayTarget>>,
     pub(crate) pptx_first_slide_mode: PptxFirstSlideMode,
+    pub(crate) last_session_id: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -262,6 +273,7 @@ impl Default for AppSettings {
             plugin_states: HashMap::new(),
             plugin_routing: HashMap::new(),
             pptx_first_slide_mode: PptxFirstSlideMode::Ask,
+            last_session_id: None,
         }
     }
 }
@@ -401,6 +413,7 @@ mod tests {
                 vec![DisplayTarget::Beamer, DisplayTarget::Stream],
             )]),
             pptx_first_slide_mode: PptxFirstSlideMode::UseAsTitle,
+            last_session_id: Some("session-sunday".to_owned()),
         };
 
         let json = serde_json::to_string(&settings).expect("settings should serialize");
