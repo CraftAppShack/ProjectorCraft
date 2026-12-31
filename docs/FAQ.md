@@ -53,6 +53,44 @@ Keep in mind that ProjectorCraft is primarily designed for presenting song lyric
 | **PraiseMaster** (`.pml`, `.dat`) | Legacy proprietary format without public specification or open reference parsers |
 | **ProPresenter 7+** (`.pro`) | Proprietary Protobuf binary format without public schema |
 
+# Where can I get song texts?
+
+ProjectorCraft is not affiliated with any of the websites listed below, but it can import most of the lyrics, chord sheets, and export formats commonly found on them. Please always respect copyright and licensing terms (such as CCLI) when using lyrics in public gatherings.
+
+### Worship & Hymns
+
+| Website | Typical Format | Recommended Importer / Method | Notes |
+| --- | --- | --- | --- |
+| [**evangeliums.net**](https://www.evangeliums.net) | Plain lyrics | Copy & Paste (Editor) | Unformatted lyrics |
+| [**hymnary.org**](https://hymnary.org) | Plain lyrics | Copy & Paste (Editor) | Unformatted lyrics & public-domain hymns |
+| [**praisecharts.com**](https://www.praisecharts.com) | Plain lyrics (plus paid chord sheets) | Copy & Paste (Editor) / ChordPro | Free previews are unformatted lyrics |
+| [**sermon-online.com**](https://www.sermon-online.com) | Plain lyrics | Copy & Paste (Editor) | Unformatted lyrics |
+| [**worshipleaderapp.com**](https://worshipleaderapp.com) | OpenLP (`.sqlite`), OpenSong (`.osb` / XML), Quelea (`.qsp`) | OpenLP / OpenSong / Quelea | Offers complete, regularly updated multi-language song databases for bulk download (e.g. [song database downloads](https://worshipleaderapp.com/de/songdatenbank-herunterladen/)) that can be imported directly into ProjectorCraft |
+| [**worshiptogether.com**](https://www.worshiptogether.com) | Chords-over-Lyrics & ChordPro | Chords-over-Lyrics / ChordPro | Supports both chord charts and ChordPro exports |
+
+### Chords & Tabs
+
+| Website | Typical Format | Recommended Importer / Method | Notes |
+| --- | --- | --- | --- |
+| [**chordify.net**](https://chordify.net) | Unstructured chord sheets | Copy & Paste (manual cleanup) | Usually requires significant manual formatting |
+| [**cifraclub.com.br**](https://www.cifraclub.com.br) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
+| [**e-chords.com**](https://www.e-chords.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
+| [**lacuerda.net**](https://lacuerda.net) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Spanish-language chord charts; Copy & Paste |
+| [**ukulele-tabs.com**](https://www.ukulele-tabs.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
+| [**ultimate-guitar.com**](https://www.ultimate-guitar.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
+
+### Lyrics Databases, Public Domain & AI
+
+| Website | Typical Format | Recommended Importer / Method | Notes |
+| --- | --- | --- | --- |
+| [**azlyrics.com**](https://www.azlyrics.com) | Plain lyrics | Copy & Paste (Editor) | Unformatted lyrics |
+| [**genius.com**](https://genius.com) | `[Section]`-tagged lyrics (no chords) | AI Lyrics (Text) | Bracketed section headers like `[Verse 1]`, `[Chorus]` |
+| [**lrclib.net**](https://lrclib.net) | YAML / LRC | Lyricsfile / LRCLIB (YAML) or LRC | Direct file import or Copy & Paste |
+| [**lyrics.com**](https://www.lyrics.com) | Plain lyrics | Copy & Paste (Editor) | Unformatted lyrics |
+| [**musixmatch.com**](https://www.musixmatch.com) | Structured lyrics (no chords) | Copy & Paste (Editor) | Loosely structured without chords |
+| [**suno.com**](https://suno.com) | `[Section]`-tagged lyrics (no chords) | AI Lyrics (Text) | AI music platform where users generate their own songs |
+| [**wikisource.org**](https://www.wikisource.org) | Plain lyrics (no chords) | Copy & Paste (Editor) | Public-domain texts and traditional songs |
+
 # Trouble shooting
 
 ## My text formatting is lost when importing my library!
