@@ -4,6 +4,7 @@ pub mod categories;
 pub mod chat;
 pub mod chordpro;
 pub mod data;
+pub mod export;
 pub mod genres;
 pub mod guitarpro;
 pub mod import_reconcile;

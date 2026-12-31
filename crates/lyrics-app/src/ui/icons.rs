@@ -36,6 +36,7 @@ pub(crate) fn icon_image(name: &str, size: f32, tint: egui::Color32) -> egui::Im
         "plus" => include_bytes!("../../../../assets/icons/plus.svg"),
         "square-pen" => include_bytes!("../../../../assets/icons/square-pen.svg"),
         "import" => include_bytes!("../../../../assets/icons/import.svg"),
+        "export" => include_bytes!("../../../../assets/icons/export.svg"),
         "trash" => include_bytes!("../../../../assets/icons/trash.svg"),
         "lock" => include_bytes!("../../../../assets/icons/lock.svg"),
         "lock-open" => include_bytes!("../../../../assets/icons/lock-open.svg"),

@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
 use eframe::egui;
+use lyrics_core::export::pdf::PdfFontMode;
 use lyrics_core::library::library_display_name;
 use lyrics_core::plugin::{
-    BUILTIN_IMPORT_AI_LYRICS_ID, BUILTIN_IMPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_IMPORT_LRC_ID,
-    BUILTIN_IMPORT_LYRICSFILE_ID, BUILTIN_IMPORT_ONSONG_ID, BUILTIN_IMPORT_SUBTITLES_ID,
-    BUILTIN_IMPORT_ULTRASTAR_ID,
+    BUILTIN_EXPORT_AI_LYRICS_ID, BUILTIN_EXPORT_CHORDPRO_ID,
+    BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_EXPORT_PDF_ID, BUILTIN_IMPORT_AI_LYRICS_ID,
+    BUILTIN_IMPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_IMPORT_LRC_ID, BUILTIN_IMPORT_LYRICSFILE_ID,
+    BUILTIN_IMPORT_ONSONG_ID, BUILTIN_IMPORT_SUBTITLES_ID, BUILTIN_IMPORT_ULTRASTAR_ID,
 };
 use lyrics_core::sbom::core_sbom_components;
 
@@ -49,6 +51,7 @@ impl ProjectorCraftApp {
                         BackstageTab::NewLibrary => self.draw_backstage_new_library(ui, &theme),
                         BackstageTab::Open => self.draw_backstage_open(ui, &theme),
                         BackstageTab::Import => self.draw_backstage_import(ui, &theme),
+                        BackstageTab::Export => self.draw_backstage_export(ui, &theme),
                         BackstageTab::Options => self.draw_settings_options_view(ui),
                         BackstageTab::Info => self.draw_backstage_info(ui, &theme),
                     });
@@ -147,6 +150,20 @@ impl ProjectorCraftApp {
         .clicked()
         {
             self.backstage_tab = BackstageTab::Import;
+        }
+
+        let export_label = self.i18n.t("cmd-export");
+        if draw_rail_item(
+            ui,
+            "export",
+            &export_label,
+            self.backstage_tab == BackstageTab::Export,
+            true,
+            theme,
+        )
+        .clicked()
+        {
+            self.backstage_tab = BackstageTab::Export;
         }
 
         draw_rail_divider(ui, theme);
@@ -1062,6 +1079,312 @@ impl ProjectorCraftApp {
             self.run_pasted_import();
         } else if run_import {
             self.run_selected_import();
+        }
+    }
+
+    fn draw_backstage_export(&mut self, ui: &mut egui::Ui, theme: &ThemeConfig) {
+        ui.label(
+            egui::RichText::new(self.i18n.t("backstage-export-title"))
+                .size(24.0)
+                .strong()
+                .color(theme.text_primary),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(self.i18n.t("backstage-export-subtitle"))
+                .color(theme.text_muted),
+        );
+        ui.add_space(16.0);
+
+        let song_label = self.i18n.t("backstage-export-song-label");
+        let active_title = if self.song_title.trim().is_empty() {
+            self.i18n.t("song-untitled")
+        } else {
+            self.song_title.trim().to_owned()
+        };
+        egui::Frame::new()
+            .fill(theme.panel_fill)
+            .stroke(egui::Stroke::new(1.0, theme.border))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_max_width(720.0);
+                ui.set_width(ui.available_width().min(720.0));
+                ui.horizontal(|ui| {
+                    ui.add(icon_image("list-music", 18.0, theme.accent));
+                    ui.label(format!("{song_label}: {active_title}"));
+                });
+            });
+
+        ui.add_space(16.0);
+
+        let formats_heading = self.i18n.t("backstage-export-formats-heading");
+        let extensions_label = self.i18n.t("backstage-import-extensions-label");
+        let run_export_label = self.i18n.t("backstage-export-run-button");
+        let copy_export_label = self.i18n.t("backstage-export-copy-button");
+        let no_plugins_notice = self.i18n.t("backstage-export-no-plugins");
+        let open_plugins_label = self.i18n.t("backstage-import-open-plugins");
+        let pdf_font_label = self.i18n.t("backstage-export-pdf-font-label");
+        let pdf_font_prop = self.i18n.t("backstage-export-pdf-font-proportional");
+        let pdf_font_mono = self.i18n.t("backstage-export-pdf-font-monospace");
+        let pdf_show_chords_label = self.i18n.t("backstage-export-pdf-show-chords");
+
+        let mut enabled_exporters = self.plugin_registry.enabled_exporters();
+        enabled_exporters
+            .sort_by_key(|plugin| self.i18n.plugin_name(plugin.manifest()).to_lowercase());
+        let selected_valid = self.selected_export_plugin.as_ref().is_some_and(|id| {
+            enabled_exporters
+                .iter()
+                .any(|plugin| plugin.manifest().id == *id)
+        });
+        if !selected_valid {
+            self.selected_export_plugin = enabled_exporters
+                .first()
+                .map(|plugin| plugin.manifest().id.clone());
+        }
+
+        let mut run_export = false;
+        let mut copy_export = false;
+        let mut open_plugins_settings = false;
+
+        ui.label(egui::RichText::new(&formats_heading).strong());
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("backstage_export_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(theme.panel_fill)
+                    .stroke(egui::Stroke::new(1.0, theme.border))
+                    .corner_radius(6.0)
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        ui.set_max_width(720.0);
+                        ui.set_width(ui.available_width().min(720.0));
+
+                        if enabled_exporters.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&no_plugins_notice).color(theme.text_muted),
+                            );
+                            ui.add_space(8.0);
+                            if ui
+                                .add(egui::Button::image_and_text(
+                                    icon_image("settings", 16.0, theme.text_primary),
+                                    &open_plugins_label,
+                                ))
+                                .clicked()
+                            {
+                                open_plugins_settings = true;
+                            }
+                            return;
+                        }
+
+                        for exporter in &enabled_exporters {
+                            let manifest = exporter.manifest();
+                            let plugin_name = self.i18n.plugin_name(manifest);
+                            let plugin_description = self.i18n.plugin_description(manifest);
+                            let selected =
+                                self.selected_export_plugin.as_ref() == Some(&manifest.id);
+                            let exts = manifest
+                                .file_extensions
+                                .iter()
+                                .map(|ext| format!(".{ext}"))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+
+                            let row_width = ui.available_width();
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(row_width, 56.0),
+                                egui::Sense::click(),
+                            );
+                            if selected {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    5.0,
+                                    if response.hovered() {
+                                        theme.hover_fill
+                                    } else {
+                                        theme.selection_fill
+                                    },
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    5.0,
+                                    egui::Stroke::new(1.0, theme.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(rect, 5.0, theme.hover_fill);
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    5.0,
+                                    egui::Stroke::new(1.0, theme.accent.gamma_multiply(0.55)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+
+                            let mut child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(rect.shrink2(egui::vec2(10.0, 6.0)))
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            );
+                            child.horizontal_centered(|ui| {
+                                ui.add(icon_image("export", 20.0, theme.accent));
+                                ui.add_space(6.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&plugin_name)
+                                                .strong()
+                                                .color(theme.text_primary),
+                                        );
+                                        if !exts.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(format!("({exts})"))
+                                                    .small()
+                                                    .color(theme.text_muted),
+                                            );
+                                        }
+                                    });
+                                    ui.label(
+                                        egui::RichText::new(&plugin_description)
+                                            .small()
+                                            .color(theme.text_muted),
+                                    );
+                                });
+                            });
+
+                            if response.clicked() {
+                                self.selected_export_plugin = Some(manifest.id.clone());
+                            }
+                            ui.add_space(6.0);
+                        }
+
+                        let selected_exts = self
+                            .selected_export_plugin
+                            .as_ref()
+                            .and_then(|id| {
+                                enabled_exporters
+                                    .iter()
+                                    .find(|plugin| plugin.manifest().id == *id)
+                            })
+                            .map(|plugin| {
+                                plugin
+                                    .manifest()
+                                    .file_extensions
+                                    .iter()
+                                    .map(|ext| format!(".{ext}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_default();
+
+                        if self
+                            .selected_export_plugin
+                            .as_ref()
+                            .is_some_and(|id| id.as_str() == BUILTIN_EXPORT_PDF_ID)
+                        {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(&pdf_font_label);
+                                if ui
+                                    .selectable_label(
+                                        self.export_pdf_font_mode == PdfFontMode::Proportional,
+                                        &pdf_font_prop,
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_pdf_font_mode = PdfFontMode::Proportional;
+                                }
+                                if ui
+                                    .selectable_label(
+                                        self.export_pdf_font_mode == PdfFontMode::Monospace,
+                                        &pdf_font_mono,
+                                    )
+                                    .clicked()
+                                {
+                                    self.export_pdf_font_mode = PdfFontMode::Monospace;
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.checkbox(&mut self.export_pdf_show_chords, &pdf_show_chords_label);
+                        }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+
+                        if !selected_exts.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!("{extensions_label}: {selected_exts}"))
+                                    .small()
+                                    .color(theme.text_muted),
+                            );
+                            ui.add_space(10.0);
+                        }
+
+                        let supports_clipboard = self.selected_export_plugin.as_ref().is_some_and(|id| {
+                            matches!(
+                                id.as_str(),
+                                BUILTIN_EXPORT_AI_LYRICS_ID
+                                    | BUILTIN_EXPORT_CHORDPRO_ID
+                                    | BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID
+                            )
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.selected_export_plugin.is_some(),
+                                    egui::Button::image_and_text(
+                                        icon_image("export", 18.0, theme.text_primary),
+                                        &run_export_label,
+                                    )
+                                    .min_size(egui::vec2(180.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                run_export = true;
+                            }
+                            if supports_clipboard
+                                && ui
+                                    .add(
+                                        egui::Button::image_and_text(
+                                            icon_image("copy", 16.0, theme.text_primary),
+                                            &copy_export_label,
+                                        )
+                                        .min_size(egui::vec2(180.0, 34.0)),
+                                    )
+                                    .clicked()
+                            {
+                                copy_export = true;
+                            }
+                        });
+
+                        if let Some((ok, message)) = &self.last_export_feedback {
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new(message).color(if *ok {
+                                theme.accent
+                            } else {
+                                theme.danger
+                            }));
+                        }
+                    });
+            });
+
+        if open_plugins_settings {
+            self.active_settings_section = SettingsSection::Plugins;
+            self.backstage_tab = BackstageTab::Options;
+        } else if copy_export {
+            self.copy_selected_export_to_clipboard(ui.ctx());
+        } else if run_export {
+            self.run_selected_export();
         }
     }
 

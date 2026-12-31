@@ -35,6 +35,13 @@ pub(crate) enum NativeDialogRequest {
         filter_name: String,
         default_file_name: String,
     },
+    ExportFile {
+        title: String,
+        filter_name: String,
+        extensions: Vec<String>,
+        default_file_name: String,
+        plugin_id: PluginId,
+    },
 }
 
 /// Completed result from an OS-native dialog.
@@ -49,6 +56,10 @@ pub(crate) enum NativeDialogOutcome {
     },
     OpenSong(Option<PathBuf>),
     SaveSongAs(Option<PathBuf>),
+    ExportFile {
+        plugin_id: PluginId,
+        path: Option<PathBuf>,
+    },
 }
 
 type DialogFuture = Pin<Box<dyn Future<Output = NativeDialogOutcome>>>;
@@ -218,6 +229,29 @@ fn spawn_dialog_future(request: NativeDialogRequest, frame: &Frame) -> DialogFut
                 .save_file();
             Box::pin(async move {
                 NativeDialogOutcome::SaveSongAs(fut.await.map(|handle| handle.path().to_path_buf()))
+            })
+        }
+        NativeDialogRequest::ExportFile {
+            title,
+            filter_name,
+            extensions,
+            default_file_name,
+            plugin_id,
+        } => {
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_parent(frame)
+                .set_title(title)
+                .set_file_name(default_file_name);
+            if !extensions.is_empty() {
+                let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+                dialog = dialog.add_filter(&filter_name, &ext_refs);
+            }
+            let fut = dialog.save_file();
+            Box::pin(async move {
+                NativeDialogOutcome::ExportFile {
+                    plugin_id,
+                    path: fut.await.map(|handle| handle.path().to_path_buf()),
+                }
             })
         }
     }

@@ -17,6 +17,9 @@ use lyrics_core::chordpro::{
     SectionDetectionOptions, create_section, detect_ai_bracket_tags,
     parse_chordpro_sections_with_options, parse_explicit_sections, render_sections,
 };
+use lyrics_core::export::pdf::{
+    PdfFontMode, PdfLayoutOptions, export_songs_with_options as export_pdf_with_options,
+};
 use lyrics_core::genres::GenreCatalog;
 use lyrics_core::import_reconcile::{
     ImportConflict, load_existing_library_songs, prepare_overwrite_song, reconcile_imported_songs,
@@ -34,8 +37,9 @@ use lyrics_core::module::{
     save_module,
 };
 use lyrics_core::plugin::{
-    BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID, BUILTIN_IMPORT_AUDIO_TAGS_ID,
-    BUILTIN_IMPORT_PPTX_ID, DisplayTarget, PluginId, PluginKind, PluginRegistry,
+    BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID, BUILTIN_EXPORT_PDF_ID,
+    BUILTIN_IMPORT_AUDIO_TAGS_ID, BUILTIN_IMPORT_PPTX_ID, DisplayTarget, PluginId, PluginKind,
+    PluginRegistry,
 };
 use lyrics_core::pptx::{
     PptxFirstSlideMode, import_bytes_with_mode as import_pptx_bytes_with_mode,
@@ -73,6 +77,7 @@ pub(crate) enum BackstageTab {
     NewLibrary,
     Open,
     Import,
+    Export,
     Options,
     Info,
 }
@@ -251,6 +256,10 @@ pub(crate) struct ProjectorCraftApp {
     pub(crate) import_paste_title: String,
     pub(crate) import_paste_text: String,
     pub(crate) last_import_feedback: Option<(bool, String)>,
+    pub(crate) selected_export_plugin: Option<PluginId>,
+    pub(crate) export_pdf_font_mode: PdfFontMode,
+    pub(crate) export_pdf_show_chords: bool,
+    pub(crate) last_export_feedback: Option<(bool, String)>,
     pub(crate) pending_import_session: Option<PendingImportSession>,
     pub(crate) theme: ThemeConfig,
     pub(crate) font_catalog: SystemFontCatalog,
@@ -513,6 +522,10 @@ impl ProjectorCraftApp {
             import_paste_title: String::new(),
             import_paste_text: String::new(),
             last_import_feedback: None,
+            selected_export_plugin: None,
+            export_pdf_font_mode: PdfFontMode::Proportional,
+            export_pdf_show_chords: true,
+            last_export_feedback: None,
             pending_import_session: None,
             theme,
             font_catalog,
@@ -3311,6 +3324,152 @@ impl ProjectorCraftApp {
             }
             NativeDialogOutcome::SaveSongAs(None) => {
                 self.status_message = self.i18n.t("status-save-cancelled");
+            }
+            NativeDialogOutcome::ExportFile {
+                plugin_id,
+                path: Some(path),
+            } => {
+                self.finish_export_to_path(&plugin_id, &path);
+            }
+            NativeDialogOutcome::ExportFile { path: None, .. } => {
+                self.status_message = self.i18n.t("status-export-cancelled");
+            }
+        }
+    }
+
+    pub(crate) fn run_selected_export(&mut self) {
+        let Some(plugin_id) = self.selected_export_plugin.clone() else {
+            return;
+        };
+        let Some(exporter) = self
+            .plugin_registry
+            .enabled_exporters()
+            .into_iter()
+            .find(|plugin| plugin.manifest().id == plugin_id)
+        else {
+            return;
+        };
+        let manifest = exporter.manifest().clone();
+        let plugin_name = self.i18n.plugin_name(&manifest);
+        self.request_export_dialog(plugin_id, plugin_name, manifest.file_extensions);
+    }
+
+    pub(crate) fn export_current_song_as_pdf(&mut self) {
+        let plugin_id = PluginId::new(BUILTIN_EXPORT_PDF_ID);
+        let title = self.i18n.t("plugin-builtin-export-pdf-name");
+        self.request_export_dialog(plugin_id, title, vec!["pdf".to_owned()]);
+    }
+
+    fn request_export_dialog(
+        &mut self,
+        plugin_id: PluginId,
+        filter_name: String,
+        extensions: Vec<String>,
+    ) {
+        self.sync_editor_to_song();
+        let ext = extensions
+            .first()
+            .map(String::as_str)
+            .unwrap_or("txt");
+        let base_slug = sanitize_slug(if self.song_slug.trim().is_empty() {
+            &self.song_title
+        } else {
+            &self.song_slug
+        });
+        let default_file_name = format!("{base_slug}.{ext}");
+        let dialog_title = format!("{}: {filter_name}", self.i18n.t("cmd-export"));
+        self.native_dialogs.request(NativeDialogRequest::ExportFile {
+            title: dialog_title,
+            filter_name,
+            extensions,
+            default_file_name,
+            plugin_id,
+        });
+    }
+
+    pub(crate) fn copy_selected_export_to_clipboard(&mut self, ctx: &egui::Context) {
+        let Some(plugin_id) = self.selected_export_plugin.clone() else {
+            return;
+        };
+        self.sync_editor_to_song();
+        let mut export_song = self.song.clone();
+        if !self.active_song_language.trim().is_empty()
+            && export_song.languages.contains_key(&self.active_song_language)
+        {
+            export_song.default_language = self.active_song_language.clone();
+        }
+        let result = match self
+            .plugin_registry
+            .enabled_exporters()
+            .into_iter()
+            .find(|plugin| plugin.manifest().id == plugin_id)
+        {
+            Some(exporter) => exporter
+                .export(&[export_song])
+                .map_err(|err| err.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|err| err.to_string())),
+            None => Err("Selected export plugin is not enabled".to_owned()),
+        };
+
+        match result {
+            Ok(text) => {
+                ctx.copy_text(text);
+                let msg = self.i18n.t("status-export-copied");
+                self.last_export_feedback = Some((true, msg.clone()));
+                self.status_message = msg;
+            }
+            Err(error) => {
+                let msg = self.i18n.t_one("status-export-error", "error", error);
+                self.last_export_feedback = Some((false, msg.clone()));
+                self.status_message = msg;
+            }
+        }
+    }
+
+    fn finish_export_to_path(&mut self, plugin_id: &PluginId, path: &Path) {
+        self.sync_editor_to_song();
+        let mut export_song = self.song.clone();
+        if !self.active_song_language.trim().is_empty()
+            && export_song.languages.contains_key(&self.active_song_language)
+        {
+            export_song.default_language = self.active_song_language.clone();
+        }
+
+        let bytes_result: Result<Vec<u8>, String> = if plugin_id.as_str() == BUILTIN_EXPORT_PDF_ID {
+            let options = PdfLayoutOptions {
+                font_mode: self.export_pdf_font_mode,
+                show_chords: self.export_pdf_show_chords,
+                ..PdfLayoutOptions::default()
+            };
+            export_pdf_with_options(&[export_song], &options).map_err(|err| err.to_string())
+        } else {
+            match self
+                .plugin_registry
+                .enabled_exporters()
+                .into_iter()
+                .find(|plugin| plugin.manifest().id == *plugin_id)
+            {
+                Some(exporter) => exporter
+                    .export(&[export_song])
+                    .map_err(|err| err.to_string()),
+                None => Err("Selected export plugin is not enabled".to_owned()),
+            }
+        };
+
+        match bytes_result.and_then(|bytes| fs::write(path, bytes).map_err(|err| err.to_string())) {
+            Ok(()) => {
+                let msg = self.i18n.t_one(
+                    "status-export-success",
+                    "path",
+                    path.display().to_string(),
+                );
+                self.last_export_feedback = Some((true, msg.clone()));
+                self.status_message = msg;
+            }
+            Err(error) => {
+                let msg = self.i18n.t_one("status-export-error", "error", error);
+                self.last_export_feedback = Some((false, msg.clone()));
+                self.status_message = msg;
             }
         }
     }

@@ -53,6 +53,23 @@ Keep in mind that ProjectorCraft is primarily designed for presenting song lyric
 | **PraiseMaster** (`.pml`, `.dat`) | Legacy proprietary format without public specification or open reference parsers |
 | **ProPresenter 7+** (`.pro`) | Proprietary Protobuf binary format without public schema |
 
+# Which song formats can ProjectorCraft export?
+
+ProjectorCraft avoids vendor lock-in: you can export your songs cleanly to standard text, worship, notation, and printable formats. All export plugins are **disabled by default** to keep the UI uncluttered and can be enabled on demand under **File → Options → Plugins** (and then used via **File → Export**).
+
+## Supported Export Formats
+
+| Format | Extensions | Clipboard Copy | Exported Content | Notes |
+| --- | --- | :---: | --- | --- |
+| **AI Lyrics (Suno / Udio)** | `.txt` | Yes | Chord-free lyrics with `[Section]` tags in expanded arrangement order | Ready to paste directly into AI music generators such as Suno or Udio without metadata clutter |
+| **ChordPro** | `.cho`, `.chopro`, `.chordpro` | Yes | Full native ChordPro lyrics, chords, sections, and metadata directives (`{title}`, `{key}`, `{tempo}`, `{capo}`, `{ccli}`, …) | Standard interoperable format for lead-sheet apps |
+| **Chords-over-Lyrics** | `.txt` | Yes | Monospaced plain-text chord lines aligned above lyrics, section headers, and basic metadata | Fixed-width spacing ensures reliable alignment in any plain-text editor |
+| **MusicXML 4.0** | `.musicxml`, `.xml` | No | `<score-partwise>` XML with `<harmony>` chords, lyrics, key, tempo, time signature, and rehearsal marks | Openable in MuseScore, Sibelius, Finale, Dorico, and Noteflight |
+| **OpenLyrics XML** | `.xml` | No | OpenLyrics v0.9 XML with inline `<chord/>` tags, metadata, `<verseOrder>`, and all language layers | Widely supported by open-source worship projection software |
+| **OpenSong** | `.xml` | No | OpenSong XML with `[V1]`/`[C]` sections, `.` chord lines, ` ` lyric lines, presentation order, and metadata | Compatible with OpenSong and OpenSongApp |
+| **PDF / Print Lead Sheet** | `.pdf` | No | Printable A4 song sheet with title/metadata header, section accent bars, chords above lyrics, copyright/CCLI footer, and page numbers | Supports both **Proportional (Sans-Serif)** and **Monospace (Courier)** fonts, optional chord toggle; shared with the **Print** button |
+| **SongBeamer** | `.sng` | No | UTF-8 SongBeamer file with Base64 `#Chords` & `#Comments`, `#VerseOrder`, CCLI/metadata, and multilingual tracks (`#LangCount`) | Cleanly round-trips with SongBeamer |
+
 # Where can I get song texts?
 
 ProjectorCraft is not affiliated with any of the websites listed below, but it can import most of the lyrics, chord sheets, and export formats commonly found on them. Please always respect copyright and licensing terms (such as CCLI) when using lyrics in public gatherings.

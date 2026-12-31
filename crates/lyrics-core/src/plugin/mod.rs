@@ -6,25 +6,31 @@ pub mod types;
 pub use builtins::{
     BUILTIN_ADDON_CLOCK_ID, BUILTIN_ADDON_INFOBOX_ID, BUILTIN_ADDON_TEAM_CHAT_ID,
     BUILTIN_CONTENT_MEDIA_ID, BUILTIN_DATASOURCE_BIBLE_ID, BUILTIN_EDITOR_DUMMY_LYRICS_ID,
-    BUILTIN_EXPORT_SONGBOOKPRO_ID, BUILTIN_IMPORT_AI_LYRICS_ID, BUILTIN_IMPORT_AUDIO_TAGS_ID,
-    BUILTIN_IMPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_IMPORT_GUITARPRO_ID,
-    BUILTIN_IMPORT_KARAOKE_MIDI_ID, BUILTIN_IMPORT_LILYPOND_ID, BUILTIN_IMPORT_LRC_ID,
-    BUILTIN_IMPORT_LYRICSFILE_ID, BUILTIN_IMPORT_MUSICXML_ID, BUILTIN_IMPORT_ONSONG_ID, BUILTIN_IMPORT_OPENLP_ID,
-    BUILTIN_IMPORT_OPENLYRICS_ID, BUILTIN_IMPORT_OPENSONG_ID, BUILTIN_IMPORT_POWERPRAISE_ID,
-    BUILTIN_IMPORT_PPTX_ID, BUILTIN_IMPORT_PROPRESENTER_ID, BUILTIN_IMPORT_QUELEA_ID, BUILTIN_IMPORT_RTF_ID,
+    BUILTIN_EXPORT_AI_LYRICS_ID, BUILTIN_EXPORT_CHORDPRO_ID,
+    BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID, BUILTIN_EXPORT_MUSICXML_ID,
+    BUILTIN_EXPORT_OPENLYRICS_ID, BUILTIN_EXPORT_OPENSONG_ID, BUILTIN_EXPORT_PDF_ID,
+    BUILTIN_EXPORT_SONGBEAMER_ID, BUILTIN_EXPORT_SONGBOOKPRO_ID, BUILTIN_IMPORT_AI_LYRICS_ID,
+    BUILTIN_IMPORT_AUDIO_TAGS_ID, BUILTIN_IMPORT_CHORDS_OVER_LYRICS_ID,
+    BUILTIN_IMPORT_GUITARPRO_ID, BUILTIN_IMPORT_KARAOKE_MIDI_ID, BUILTIN_IMPORT_LILYPOND_ID,
+    BUILTIN_IMPORT_LRC_ID, BUILTIN_IMPORT_LYRICSFILE_ID, BUILTIN_IMPORT_MUSICXML_ID,
+    BUILTIN_IMPORT_ONSONG_ID, BUILTIN_IMPORT_OPENLP_ID, BUILTIN_IMPORT_OPENLYRICS_ID,
+    BUILTIN_IMPORT_OPENSONG_ID, BUILTIN_IMPORT_POWERPRAISE_ID, BUILTIN_IMPORT_PPTX_ID,
+    BUILTIN_IMPORT_PROPRESENTER_ID, BUILTIN_IMPORT_QUELEA_ID, BUILTIN_IMPORT_RTF_ID,
     BUILTIN_IMPORT_SONGBEAMER_ID, BUILTIN_IMPORT_SONGBOOKPRO_ID,
     BUILTIN_IMPORT_SONGSELECT_CHORDPRO_ID, BUILTIN_IMPORT_SUBTITLES_ID,
     BUILTIN_IMPORT_ULTRASTAR_ID, BUILTIN_TRANSITION_FADE_ID, BUILTIN_TRIGGER_WEBHOOK_ID,
-    AiLyricsImportPlugin, AudioTagsImportPlugin, BibleDataSourcePlugin,
-    ChordsOverLyricsImportPlugin, ClockAddonPlugin,
+    AiLyricsExportPlugin, AiLyricsImportPlugin, AudioTagsImportPlugin, BibleDataSourcePlugin,
+    ChordProExportPlugin,
+    ChordsOverLyricsExportPlugin, ChordsOverLyricsImportPlugin, ClockAddonPlugin,
     DummyLyricsEditorPlugin, FadeTransitionPlugin, GuitarProImportPlugin, InfoBoxAddonPlugin,
     KaraokeMidiImportPlugin, LilyPondImportPlugin, LrcImportPlugin, LyricsFileImportPlugin,
-    MediaContentPlugin, MusicXmlImportPlugin, OnSongImportPlugin,
-    OpenLpImportPlugin, OpenLyricsImportPlugin, OpenSongImportPlugin, PowerPraiseImportPlugin,
-    PptxImportPlugin, ProPresenterImportPlugin, QueleaImportPlugin, RtfImportPlugin, SongBeamerImportPlugin,
-    SongSelectChordProImportPlugin, SongbookProExportPlugin, SongbookProImportPlugin,
-    SubtitlesImportPlugin, TeamChatAddonPlugin, UltraStarImportPlugin, WebhookTriggerPlugin,
-    register_builtin_plugins,
+    MediaContentPlugin, MusicXmlExportPlugin, MusicXmlImportPlugin, OnSongImportPlugin,
+    OpenLpImportPlugin, OpenLyricsExportPlugin, OpenLyricsImportPlugin, OpenSongExportPlugin,
+    OpenSongImportPlugin, PdfExportPlugin, PowerPraiseImportPlugin, PptxImportPlugin,
+    ProPresenterImportPlugin, QueleaImportPlugin, RtfImportPlugin, SongBeamerExportPlugin,
+    SongBeamerImportPlugin, SongSelectChordProImportPlugin, SongbookProExportPlugin,
+    SongbookProImportPlugin, SubtitlesImportPlugin, TeamChatAddonPlugin, UltraStarImportPlugin,
+    WebhookTriggerPlugin, register_builtin_plugins,
 };
 pub use registry::{PluginEntryView, PluginRegistry};
 pub use traits::{
@@ -118,10 +124,11 @@ mod tests {
             .iter()
             .any(|imp| imp.manifest().id.as_str() == BUILTIN_IMPORT_AI_LYRICS_ID));
 
-        // Exporters: SongbookPro export is disabled by default.
+        // Exporters: all 8 built-in exporters are disabled by default (on-demand).
         assert!(registry.enabled_exporters().is_empty());
-        assert!(registry.set_enabled(&PluginId::from(BUILTIN_EXPORT_SONGBOOKPRO_ID), true));
-        assert_eq!(registry.enabled_exporters().len(), 1);
+        assert!(registry.set_enabled(&PluginId::from(BUILTIN_EXPORT_CHORDPRO_ID), true));
+        assert!(registry.set_enabled(&PluginId::from(BUILTIN_EXPORT_PDF_ID), true));
+        assert_eq!(registry.enabled_exporters().len(), 2);
 
         // Disabling SongbookPro importer leaves the other 22 importers enabled.
         assert!(registry.set_enabled(&PluginId::from(BUILTIN_IMPORT_SONGBOOKPRO_ID), false));

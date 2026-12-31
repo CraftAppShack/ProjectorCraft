@@ -978,6 +978,7 @@ impl ProjectorCraftApp {
             RibbonCommand::Open => self.open_song(),
             RibbonCommand::Save => self.save_song(false),
             RibbonCommand::Delete => self.request_song_delete(),
+            RibbonCommand::Print => self.export_current_song_as_pdf(),
             _ => {
                 self.status_message =
                     self.i18n

@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::model::{CURRENT_SCHEMA_VERSION, Song};
 use crate::{
-    ai_lyrics, audio_tags, guitarpro, karaoke_midi, lilypond, lrc, lyricsfile, musicxml, onsong,
-    openlp, openlyrics, opensong, powerpraise, pptx, propresenter, quelea, rtf, songbeamer,
+    ai_lyrics, audio_tags, export, guitarpro, karaoke_midi, lilypond, lrc, lyricsfile, musicxml,
+    onsong, openlp, openlyrics, opensong, powerpraise, pptx, propresenter, quelea, rtf, songbeamer,
     songbookpro, songselect, subtitles, ultrastar,
 };
 
@@ -43,6 +43,14 @@ pub const BUILTIN_IMPORT_ONSONG_ID: &str = "builtin.import.onsong";
 pub const BUILTIN_IMPORT_CHORDS_OVER_LYRICS_ID: &str = "builtin.import.chords_over_lyrics";
 pub const BUILTIN_IMPORT_AI_LYRICS_ID: &str = "builtin.import.ai_lyrics";
 pub const BUILTIN_EXPORT_SONGBOOKPRO_ID: &str = "builtin.export.songbookpro";
+pub const BUILTIN_EXPORT_AI_LYRICS_ID: &str = "builtin.export.ai_lyrics";
+pub const BUILTIN_EXPORT_CHORDPRO_ID: &str = "builtin.export.chordpro";
+pub const BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID: &str = "builtin.export.chords_over_lyrics";
+pub const BUILTIN_EXPORT_SONGBEAMER_ID: &str = "builtin.export.songbeamer";
+pub const BUILTIN_EXPORT_OPENLYRICS_ID: &str = "builtin.export.openlyrics";
+pub const BUILTIN_EXPORT_OPENSONG_ID: &str = "builtin.export.opensong";
+pub const BUILTIN_EXPORT_MUSICXML_ID: &str = "builtin.export.musicxml";
+pub const BUILTIN_EXPORT_PDF_ID: &str = "builtin.export.pdf";
 pub const BUILTIN_ADDON_INFOBOX_ID: &str = "builtin.addon.infobox";
 pub const BUILTIN_ADDON_CLOCK_ID: &str = "builtin.addon.clock";
 pub const BUILTIN_ADDON_TEAM_CHAT_ID: &str = "builtin.addon.team_chat";
@@ -80,6 +88,14 @@ pub fn register_builtin_plugins(registry: &mut PluginRegistry) {
     registry.register_importer(Arc::new(ChordsOverLyricsImportPlugin::new()));
     registry.register_importer(Arc::new(AiLyricsImportPlugin::new()));
     registry.register_exporter(Arc::new(SongbookProExportPlugin::new()));
+    registry.register_exporter(Arc::new(AiLyricsExportPlugin::new()));
+    registry.register_exporter(Arc::new(ChordProExportPlugin::new()));
+    registry.register_exporter(Arc::new(ChordsOverLyricsExportPlugin::new()));
+    registry.register_exporter(Arc::new(SongBeamerExportPlugin::new()));
+    registry.register_exporter(Arc::new(OpenLyricsExportPlugin::new()));
+    registry.register_exporter(Arc::new(OpenSongExportPlugin::new()));
+    registry.register_exporter(Arc::new(MusicXmlExportPlugin::new()));
+    registry.register_exporter(Arc::new(PdfExportPlugin::new()));
     registry.register_display_addon(Arc::new(InfoBoxAddonPlugin::new()));
     registry.register_display_addon(Arc::new(ClockAddonPlugin::new()));
     registry.register_display_addon(Arc::new(TeamChatAddonPlugin::new()));
@@ -1274,6 +1290,382 @@ impl ExportPlugin for SongbookProExportPlugin {
         Err(PluginError::NotImplemented(
             "SongbookPro export is not implemented yet".to_owned(),
         ))
+    }
+}
+
+/// Built-in AI Lyrics exporter for Suno / Udio (`.txt`), disabled by default.
+pub struct AiLyricsExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl AiLyricsExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_AI_LYRICS_ID),
+                name: "AI Lyrics Export (Suno / Udio)".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export chord-free lyrics with [section] tags in full arrangement order for AI music tools like Suno or Udio (.txt)."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["txt".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for AiLyricsExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for AiLyricsExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for AiLyricsExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::ai_lyrics::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in ChordPro exporter (`.cho`, `.chopro`, `.chordpro`), disabled by default.
+pub struct ChordProExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl ChordProExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_CHORDPRO_ID),
+                name: "ChordPro Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs into standard ChordPro text files (.cho, .chopro, .chordpro) with metadata directives and sections."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["cho".to_owned(), "chopro".to_owned(), "chordpro".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for ChordProExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for ChordProExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for ChordProExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::chordpro::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in Chords-over-Lyrics plain-text exporter (`.txt`), disabled by default.
+pub struct ChordsOverLyricsExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl ChordsOverLyricsExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_CHORDS_OVER_LYRICS_ID),
+                name: "Chords-over-Lyrics Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs as monospaced Chords-over-Lyrics plain text (.txt) for editors and lead sheets."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["txt".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for ChordsOverLyricsExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for ChordsOverLyricsExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for ChordsOverLyricsExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::chords_over_lyrics::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in SongBeamer exporter (`.sng`), disabled by default.
+pub struct SongBeamerExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl SongBeamerExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_SONGBEAMER_ID),
+                name: "SongBeamer Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs into SongBeamer (.sng) format including Base64 chords, comments, verse order, and multilingual tracks."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["sng".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for SongBeamerExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for SongBeamerExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for SongBeamerExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::songbeamer::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in OpenLyrics XML exporter (`.xml`), disabled by default.
+pub struct OpenLyricsExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl OpenLyricsExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_OPENLYRICS_ID),
+                name: "OpenLyrics XML Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs into OpenLyrics v0.9 XML (.xml) with chords, metadata, verse order, and multilingual verses."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["xml".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for OpenLyricsExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for OpenLyricsExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for OpenLyricsExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::openlyrics::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in OpenSong XML exporter (`.xml`), disabled by default.
+pub struct OpenSongExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl OpenSongExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_OPENSONG_ID),
+                name: "OpenSong Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs into OpenSong XML (.xml) with aligned chord lines, presentation order, and metadata."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["xml".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for OpenSongExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for OpenSongExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for OpenSongExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::opensong::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in MusicXML 4.0 exporter (`.musicxml`, `.xml`), disabled by default.
+pub struct MusicXmlExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl MusicXmlExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_MUSICXML_ID),
+                name: "MusicXML Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs into MusicXML 4.0 (.musicxml) with harmony chords, lyrics, key, tempo, and rehearsal marks for notation software."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["musicxml".to_owned(), "xml".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for MusicXmlExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for MusicXmlExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for MusicXmlExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::musicxml::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
+    }
+}
+
+/// Built-in printable PDF sheet layout exporter (`.pdf`), disabled by default.
+pub struct PdfExportPlugin {
+    manifest: PluginManifest,
+}
+
+impl PdfExportPlugin {
+    pub fn new() -> Self {
+        Self {
+            manifest: PluginManifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                id: PluginId::new(BUILTIN_EXPORT_PDF_ID),
+                name: "PDF / Print Sheet Export".to_owned(),
+                version: BUILTIN_VERSION.to_owned(),
+                author: BUILTIN_AUTHOR.to_owned(),
+                description: "Export songs as clean printable A4 PDF lead sheets (proportional sans-serif or monospaced font) using ProjectorCraft's print layout."
+                    .to_owned(),
+                kind: PluginKind::Export,
+                default_enabled: false,
+                default_targets: Vec::new(),
+                supported_targets: Vec::new(),
+                file_extensions: vec!["pdf".to_owned()],
+                builtin: true,
+                sbom: Vec::new(),
+            },
+        }
+    }
+}
+
+impl Default for PdfExportPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for PdfExportPlugin {
+    fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+}
+
+impl ExportPlugin for PdfExportPlugin {
+    fn export(&self, songs: &[Song]) -> Result<Vec<u8>, PluginError> {
+        export::pdf::export_songs(songs)
+            .map_err(|error| PluginError::ExecutionFailed(error.to_string()))
     }
 }
 
