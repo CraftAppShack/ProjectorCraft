@@ -68,7 +68,7 @@ ProjectorCraft is not affiliated with any of the websites listed below, but it c
 | [**worshipleaderapp.com**](https://worshipleaderapp.com) | OpenLP (`.sqlite`), OpenSong (`.osb` / XML), Quelea (`.qsp`) | OpenLP / OpenSong / Quelea | Offers complete, regularly updated multi-language song databases for bulk download (e.g. [song database downloads](https://worshipleaderapp.com/de/songdatenbank-herunterladen/)) that can be imported directly into ProjectorCraft |
 | [**worshiptogether.com**](https://www.worshiptogether.com) | Chords-over-Lyrics & ChordPro | Chords-over-Lyrics / ChordPro | Supports both chord charts and ChordPro exports |
 
-### Chords & Tabs
+### Chords, Tabs & Sheet Music
 
 | Website | Typical Format | Recommended Importer / Method | Notes |
 | --- | --- | --- | --- |
@@ -76,6 +76,7 @@ ProjectorCraft is not affiliated with any of the websites listed below, but it c
 | [**cifraclub.com.br**](https://www.cifraclub.com.br) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
 | [**e-chords.com**](https://www.e-chords.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
 | [**lacuerda.net**](https://lacuerda.net) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Spanish-language chord charts; Copy & Paste |
+| [**noteflight.com**](https://www.noteflight.com) | MusicXML (`.xml`), MIDI (`.mid`) | MusicXML / MIDI Karaoke | Export own or exportable scores as MusicXML (recommended) or MIDI; Copy & Paste from the web score viewer produces fragmented syllables, and commercial Marketplace scores do not allow export |
 | [**ukulele-tabs.com**](https://www.ukulele-tabs.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
 | [**ultimate-guitar.com**](https://www.ultimate-guitar.com) | Chords-over-Lyrics | Chords-over-Lyrics (Text) | Copy & Paste |
 
