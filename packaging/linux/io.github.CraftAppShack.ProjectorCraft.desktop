@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ProjectorCraft
+GenericName=Song Presentation & Lyrics Manager
+Comment=Offline-first songbook management, ChordPro editor, and multi-display stage projection
+Exec=projectorcraft
+Icon=io.github.CraftAppShack.ProjectorCraft
+Terminal=false
+Categories=AudioVideo;Music;Office;Presentation;
+Keywords=lyrics;chords;chordpro;worship;beamer;projector;songbook;stage;
+StartupWMClass=ProjectorCraft

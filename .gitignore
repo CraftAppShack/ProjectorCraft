@@ -1,5 +1,10 @@
 # Rust / Cargo build outputs
 /target/
+/dist/
+/AppDir/
+/flatpak-stage/
+/flatpak-build/
+/flatpak-repo/
 **/*.rs.bk
 *.pdb
 

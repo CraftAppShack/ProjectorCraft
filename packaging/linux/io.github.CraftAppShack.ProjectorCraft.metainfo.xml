@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.CraftAppShack.ProjectorCraft</id>
+  <name>ProjectorCraft</name>
+  <summary>Offline-first songbook management and live stage projection</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      ProjectorCraft is a cross-platform, offline-first desktop application for managing
+      multilingual song libraries, editing ChordPro arrangements, and driving synchronized
+      live projection displays for audiences, musicians, streams, and teleprompters.
+    </p>
+    <p>
+      It supports importing over 20 song formats (including SongbookPro, OpenLP, OpenSong,
+      OpenLyrics, SongBeamer, Quelea, ProPresenter, PowerPraise, MusicXML, LilyPond, Guitar Pro,
+      and LRC/LRCLIB) as well as exporting to ChordPro, Chords-over-Lyrics, AI Lyrics, SongBeamer,
+      OpenLyrics, OpenSong, MusicXML, and printable A4 PDF lead sheets.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.CraftAppShack.ProjectorCraft.desktop</launchable>
+  <url type="homepage">https://github.com/CraftAppShack/projectorcraft</url>
+  <url type="bugtracker">https://github.com/CraftAppShack/projectorcraft/issues</url>
+  <developer id="io.github.CraftAppShack">
+    <name>CraftAppShack</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-31">
+      <description>
+        <p>Initial public preview (work in progress) with multi-format import/export, live LAN server, decoupled Beamer output, and multi-display support.</p>
+      </description>
+    </release>
+  </releases>
+</component>

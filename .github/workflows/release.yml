@@ -1,0 +1,330 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-version:
+    name: Check Workspace Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Inspect workspace version and existing tags
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(python3 -c '
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          print(data["workspace"]["package"]["version"])
+          ')
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" || "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists; skipping automatic release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New workspace version ${VERSION} detected; triggering release ${TAG}."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-windows:
+    name: Build Windows (.exe)
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows release binary
+        run: cargo build --release -p lyrics-app --bin projectorcraft
+
+      - name: Stage Windows artifact
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/projectorcraft.exe "dist/ProjectorCraft-${env:VERSION}-windows-x86_64.exe"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.exe
+
+  build-macos:
+    name: Build macOS (.dmg)
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install SVG rasterizer for macOS icon
+        run: brew install librsvg
+
+      - name: Build macOS release binary
+        run: cargo build --release -p lyrics-app --bin projectorcraft
+
+      - name: Create .app bundle and .dmg
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP_DIR="ProjectorCraft.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources" dist dmg-root
+
+          cp target/release/projectorcraft "${APP_DIR}/Contents/MacOS/projectorcraft"
+          chmod +x "${APP_DIR}/Contents/MacOS/projectorcraft"
+          sed "s/@VERSION@/${VERSION}/g" packaging/macos/Info.plist.template > "${APP_DIR}/Contents/Info.plist"
+
+          # Render native macOS .icns icon from assets/logo.svg
+          mkdir -p AppIcon.iconset
+          for size in 16 32 128 256 512; do
+            rsvg-convert -w "$size" -h "$size" assets/logo.svg -o "AppIcon.iconset/icon_${size}x${size}.png"
+            double=$((size * 2))
+            rsvg-convert -w "$double" -h "$double" assets/logo.svg -o "AppIcon.iconset/icon_${size}x${size}@2x.png"
+          done
+          iconutil -c icns AppIcon.iconset -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
+
+          cp -R "${APP_DIR}" dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create \
+            -volname "ProjectorCraft" \
+            -srcfolder dmg-root \
+            -ov \
+            -format UDZO \
+            "dist/ProjectorCraft-${VERSION}-macos-arm64.dmg"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*.dmg
+
+  build-linux-appimage:
+    name: Build Linux AppImage
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgtk-3-dev \
+            libasound2-dev \
+            libdbus-1-dev \
+            libsecret-1-dev \
+            librsvg2-bin
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Linux release binary
+        run: cargo build --release -p lyrics-app --bin projectorcraft
+
+      - name: Build AppImage and stage binary for Flatpak
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP_ID="io.github.CraftAppShack.ProjectorCraft"
+          mkdir -p \
+            AppDir/usr/bin \
+            AppDir/usr/share/applications \
+            AppDir/usr/share/metainfo \
+            AppDir/usr/share/icons/hicolor/scalable/apps \
+            AppDir/usr/share/icons/hicolor/512x512/apps \
+            flatpak-stage \
+            dist
+
+          cp target/release/projectorcraft AppDir/usr/bin/projectorcraft
+          chmod +x AppDir/usr/bin/projectorcraft
+          cp target/release/projectorcraft flatpak-stage/projectorcraft
+
+          rsvg-convert -w 512 -h 512 assets/logo.svg -o "flatpak-stage/${APP_ID}.png"
+          cp "flatpak-stage/${APP_ID}.png" "AppDir/usr/share/icons/hicolor/512x512/apps/${APP_ID}.png"
+          cp "flatpak-stage/${APP_ID}.png" "AppDir/${APP_ID}.png"
+          cp "flatpak-stage/${APP_ID}.png" "AppDir/.DirIcon"
+          cp assets/logo.svg "AppDir/usr/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
+
+          cp "packaging/linux/${APP_ID}.desktop" "AppDir/usr/share/applications/${APP_ID}.desktop"
+          cp "packaging/linux/${APP_ID}.desktop" "AppDir/${APP_ID}.desktop"
+          cp "packaging/linux/${APP_ID}.metainfo.xml" "AppDir/usr/share/metainfo/${APP_ID}.metainfo.xml"
+
+          cat <<'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/projectorcraft" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSL -o appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run \
+            AppDir "dist/ProjectorCraft-${VERSION}-linux-x86_64.AppImage"
+          chmod +x "dist/ProjectorCraft-${VERSION}-linux-x86_64.AppImage"
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-appimage
+          path: dist/*.AppImage
+
+      - name: Upload staged Linux binary for Flatpak job
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak-stage
+          path: flatpak-stage/
+
+  build-linux-flatpak:
+    name: Build Linux Flatpak
+    needs: [check-version, build-linux-appimage]
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download staged Linux binary
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-flatpak-stage
+          path: flatpak-stage
+
+      - name: Install Flatpak tooling and GNOME runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
+
+      - name: Build Flatpak bundle
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x flatpak-stage/projectorcraft
+          mkdir -p dist
+          flatpak-builder \
+            --user \
+            --force-clean \
+            --repo=flatpak-repo \
+            flatpak-build \
+            packaging/flatpak/io.github.CraftAppShack.ProjectorCraft.yml
+          flatpak build-bundle \
+            flatpak-repo \
+            "dist/ProjectorCraft-${VERSION}-linux-x86_64.flatpak" \
+            io.github.CraftAppShack.ProjectorCraft
+
+      - name: Upload Linux Flatpak artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-flatpak
+          path: dist/*.flatpak
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - check-version
+      - build-windows
+      - build-macos
+      - build-linux-appimage
+      - build-linux-flatpak
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check-version.outputs.tag }}
+          name: ProjectorCraft ${{ needs.check-version.outputs.tag }}
+          prerelease: ${{ needs.check-version.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body: |
+            > **Work in Progress Preview (`${{ needs.check-version.outputs.tag }}`)**
+            > ProjectorCraft is actively under development. Expect rough edges and unfinished features — feedback and bug reports are very welcome!
+
+            ### Downloads
+            - **Windows (x86_64):** `ProjectorCraft-${{ needs.check-version.outputs.version }}-windows-x86_64.exe` *(standalone executable; click "More info → Run anyway" if SmartScreen warns about an unsigned binary)*
+            - **macOS (Apple Silicon):** `ProjectorCraft-${{ needs.check-version.outputs.version }}-macos-arm64.dmg` *(unsigned build; right-click → Open on first launch if Gatekeeper prompts)*
+            - **Linux AppImage (x86_64):** `ProjectorCraft-${{ needs.check-version.outputs.version }}-linux-x86_64.AppImage` *(run `chmod +x` and start directly)*
+            - **Linux Flatpak (x86_64):** `ProjectorCraft-${{ needs.check-version.outputs.version }}-linux-x86_64.flatpak` *(install via `flatpak install --user ProjectorCraft-*.flatpak`)*
+            - **Checksums:** `SHA256SUMS.txt`
+          files: release-assets/*

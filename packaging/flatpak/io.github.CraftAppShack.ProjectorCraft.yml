@@ -1,0 +1,36 @@
+app-id: io.github.CraftAppShack.ProjectorCraft
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: projectorcraft
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --share=network
+  - --talk-name=org.freedesktop.secrets
+  - --filesystem=home
+
+modules:
+  - name: projectorcraft
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 projectorcraft /app/bin/projectorcraft
+      - install -Dm644 io.github.CraftAppShack.ProjectorCraft.desktop /app/share/applications/io.github.CraftAppShack.ProjectorCraft.desktop
+      - install -Dm644 io.github.CraftAppShack.ProjectorCraft.metainfo.xml /app/share/metainfo/io.github.CraftAppShack.ProjectorCraft.metainfo.xml
+      - install -Dm644 io.github.CraftAppShack.ProjectorCraft.svg /app/share/icons/hicolor/scalable/apps/io.github.CraftAppShack.ProjectorCraft.svg
+      - install -Dm644 io.github.CraftAppShack.ProjectorCraft.png /app/share/icons/hicolor/512x512/apps/io.github.CraftAppShack.ProjectorCraft.png
+    sources:
+      - type: file
+        path: ../../flatpak-stage/projectorcraft
+      - type: file
+        path: ../linux/io.github.CraftAppShack.ProjectorCraft.desktop
+      - type: file
+        path: ../linux/io.github.CraftAppShack.ProjectorCraft.metainfo.xml
+      - type: file
+        path: ../../assets/logo.svg
+        dest-filename: io.github.CraftAppShack.ProjectorCraft.svg
+      - type: file
+        path: ../../flatpak-stage/io.github.CraftAppShack.ProjectorCraft.png

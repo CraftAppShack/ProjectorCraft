@@ -1,6 +1,6 @@
 [package]
 name = "lyrics-server"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Embedded axum HTTP/WebSocket live display server for ProjectorCraft"
 license.workspace = true
@@ -11,7 +11,7 @@ axum = { version = "0.8", features = ["ws"] }
 chrono = "0.4"
 hostname = "0.4"
 local-ip-address = "0.6"
-lyrics-core = { version = "0.1.0", path = "../lyrics-core" }
+lyrics-core = { path = "../lyrics-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

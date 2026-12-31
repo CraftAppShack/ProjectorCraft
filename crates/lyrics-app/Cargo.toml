@@ -1,10 +1,14 @@
 [package]
 name = "lyrics-app"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Native offline-first songbook management and live stage projection desktop app (ProjectorCraft)"
 license.workspace = true
 repository.workspace = true
+
+[[bin]]
+name = "projectorcraft"
+path = "src/main.rs"
 
 [dependencies]
 chrono = "0.4"
@@ -13,8 +17,8 @@ eframe = "0.38.1"
 egui_extras = { version = "0.38.1", features = ["svg"] }
 fluent-templates = { version = "0.13", default-features = false, features = ["macros", "walkdir"] }
 fontdb = "0.23.0"
-lyrics-core = { version = "0.1.0", path = "../lyrics-core" }
-lyrics-server = { version = "0.1.0", path = "../lyrics-server" }
+lyrics-core = { path = "../lyrics-core" }
+lyrics-server = { path = "../lyrics-server" }
 qrcode = { version = "0.14", default-features = false }
 resvg = "0.45.0"
 rfd = "0.15"
